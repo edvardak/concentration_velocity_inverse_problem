@@ -1,0 +1,10 @@
+# pixi environment
+.pixi/
+# downloaded data (C2V_brain CSVs are ~372 MB each) and derived meshes
+data/
+# generated outputs
+*.png
+*.bp/
+*.xdmf
+*.h5
+__pycache__/

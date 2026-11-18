@@ -1,0 +1,23 @@
+# DOLFINx (+ PETSc/MUMPS/MPI) is not on PyPI, so this cannot be a plain uv project.
+# pixi takes the compiled stack from conda-forge and resolves [pypi-dependencies] with uv.
+[workspace]
+name = "concentration-velocity-inverse-problem"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64"]
+
+[dependencies]
+python = "3.12.*"
+fenics-dolfinx = "0.11.*"
+dolfinx-adjoint = "0.4.*"
+mpich = "*"
+scipy = "*"
+matplotlib = "*"
+
+[tasks]
+invert = "python invert_velocity.py"
+
+# Only needed for --optimizer moola. Moola has no recent PyPI release, so pin a git commit.
+[pypi-dependencies]
+moola = { git = "https://github.com/funsim/moola.git", rev = "bc21812cf186880443376f0146053d91147c5200" }
+# Only needed for check_original_tau.py (dimensional analysis of the original forms).
+ufl-units = { git = "https://github.com/fenics-dolfiny/ufl-units.git", rev = "c0c213e14f8ad45eeaa557d902a7ab4f58134c25" }
