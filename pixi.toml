@@ -12,12 +12,34 @@ dolfinx-adjoint = "0.4.*"
 mpich = "*"
 scipy = "*"
 matplotlib = "*"
+pandas = "*"
+io4dolfinx = "1.5.*"
+scifem = "0.27.*"
 
 [tasks]
 invert = "python invert_velocity.py"
 
+# One thread per process: parallelism comes from MPI. With threaded BLAS/OpenMP, several runs or
+# ranks on one machine oversubscribe the cores (here 10x slower).
+[activation.env]
+OMP_NUM_THREADS = "1"
+OPENBLAS_NUM_THREADS = "1"
+
 # Only needed for --optimizer moola. Moola has no recent PyPI release, so pin a git commit.
 [pypi-dependencies]
 moola = { git = "https://github.com/funsim/moola.git", rev = "bc21812cf186880443376f0146053d91147c5200" }
-# Only needed for check_original_tau.py (dimensional analysis of the original forms).
+# Only needed for check_original_tau.py and pi_groups.py (dimensional analysis).
 ufl-units = { git = "https://github.com/fenics-dolfiny/ufl-units.git", rev = "c0c213e14f8ad45eeaa557d902a7ab4f58134c25" }
+
+# Legacy FEniCS + dolfin-adjoint, to run the original braintransport code as a reference:
+#   pixi run -e legacy python validate_against_braintransport.py ...
+[feature.legacy.dependencies]
+python = "3.11.*"
+fenics = "2019.1.0.*"
+dolfin-adjoint = "2023.0.0.*"
+nibabel = "*"
+ipython = "*"
+scipy = "*"
+
+[environments]
+legacy = { features = ["legacy"], no-default-feature = true }

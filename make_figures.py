@@ -1,0 +1,179 @@
+"""Figures and LaTeX tables for note/note.tex, from the runs below (each writes .npz files).
+
+Synthetic, beta x grid, H1 seminorm (results_synthetic/beta_grid):
+    pixi run python invert_velocity.py --cells N --beta B \
+        --output results_synthetic/beta_grid/nN_betaB --export results_synthetic/beta_grid/nN_betaB.npz
+Synthetic, the paper's full H1 norm (results_synthetic/full_H1):
+    pixi run python invert_velocity.py --regularization H1 --beta B \
+        --output results_synthetic/full_H1/n48_betaB --export results_synthetic/full_H1/n48_betaB.npz
+Synthetic, moola with the H1 Riesz map, 200 iterations (results_synthetic/moola):
+    pixi run python invert_velocity.py --optimizer moola --inner-product H1 --cells N --maxiter 200 \
+        --output results_synthetic/moola/nN_beta1e-2 --export results_synthetic/moola/nN_beta1e-2.npz
+C2V_brain at 0.4 mm (results_c2v/stride4):
+    pixi run mpirun -n 2 python invert_velocity_c2v.py --data data/C2V_brain/<...>_stride4.vtkhdf --beta B \
+        --output results_c2v/stride4/betaB
+
+Run:  pixi run python make_figures.py
+"""
+
+import pathlib
+import re
+
+import matplotlib.colors
+import matplotlib.pyplot as plt
+import numpy as np
+
+out = pathlib.Path("note")
+mm_per_h_to_um_per_min = 1000.0 / 60.0
+
+
+def power(b):
+    """'1e-3' -> '10^{-3}', '3e-2' -> '3\\cdot 10^{-2}' (LaTeX)"""
+    mantissa, exponent = b.split("e")
+    return (f"{mantissa}\\cdot " if mantissa != "1" else "") + f"10^{{{int(exponent)}}}"
+
+
+def noise_level(log):
+    """||c_true - c_mri2|| / ||c_mri2||, printed by invert_velocity.py"""
+    line = next(s for s in log.read_text().splitlines() if s.startswith("noise"))
+    return float(line.split("=")[1].split()[0])
+
+
+def its(r):
+    return f"{int(r['iterations'])}" + ("" if bool(r["converged"]) else r"$^\dagger$")
+
+
+# ---------------------------------------------------------------------------------------------
+# Synthetic: beta x grid (H1 seminorm), and the full H1 norm on 48 x 48
+# ---------------------------------------------------------------------------------------------
+folder = pathlib.Path("results_synthetic/beta_grid")
+grids, betas = [24, 48, 96], ["1e-3", "1e-2", "1e-1"]
+runs = {(n, b): np.load(folder / f"n{n}_beta{b}.npz") for n in grids for b in betas}
+noise = {n: noise_level(folder / f"n{n}_beta{betas[0]}.log") for n in grids}
+
+lines = [
+    r"\begin{tabular}{l" + "rrrr" * len(grids) + "}",
+    r"\toprule",
+    " & " + " & ".join(rf"\multicolumn{{4}}{{c}}{{${n}\times{n}$}}" for n in grids) + r" \\",
+    " ".join(rf"\cmidrule(lr){{{2 + 4 * i}-{5 + 4 * i}}}" for i in range(len(grids))),
+    r"$\beta$" + r" & error & speed & misfit & its" * len(grids) + r" \\",
+    r"\midrule",
+]
+for b in betas:
+    cells = [
+        f"{float(r['velocity_error']):.2f} & {float(r['mean_speed_opt']) * mm_per_h_to_um_per_min:.2f}"
+        f" & {float(r['misfit_relative']):.4f} & {its(r)}"
+        for r in (runs[n, b] for n in grids)
+    ]
+    lines.append(f"${power(b)}$ & " + " & ".join(cells) + r" \\")
+lines += [
+    r"\midrule",
+    r"noise & " + " & ".join(rf"\multicolumn{{4}}{{c}}{{{noise[n]:.4f}}}" for n in grids) + r" \\",
+    r"\bottomrule",
+    r"\end{tabular}",
+]
+(out / "synthetic_beta_grid_table.tex").write_text("\n".join(lines) + "\n")
+
+full = {b: np.load(f"results_synthetic/full_H1/n48_beta{b}.npz") for b in ["1e-4", "1e-3", "1e-2"]}
+lines = [r"\begin{tabular}{llrrrr}", r"\toprule",
+         r"regularization & $\beta$ & error & speed & misfit & its \\", r"\midrule"]  # fmt: skip
+for b, r in full.items():
+    lines.append(rf"$\|\varphi\|^2_{{H^1}}$ (paper) & ${power(b)}$ & {float(r['velocity_error']):.2f} & "
+                 f"{float(r['mean_speed_opt']) * mm_per_h_to_um_per_min:.2f} & {float(r['misfit_relative']):.4f} & {its(r)} \\\\")  # fmt: skip
+for b in betas:
+    r = runs[48, b]
+    lines.append(rf"$|\varphi|^2_{{H^1}}$ & ${power(b)}$ & {float(r['velocity_error']):.2f} & "
+                 f"{float(r['mean_speed_opt']) * mm_per_h_to_um_per_min:.2f} & {float(r['misfit_relative']):.4f} & {its(r)} \\\\")  # fmt: skip
+lines += [r"\bottomrule", r"\end{tabular}"]
+(out / "synthetic_norm_table.tex").write_text("\n".join(lines) + "\n")
+
+# moola vs. scipy: iterations until J is within 0.1 % of scipy's converged J (moola logs J per iteration)
+lines = [r"\begin{tabular}{lrrrr}", r"\toprule",
+         r"grid & scipy: its to convergence & moola: its to 0.1\,\% & error scipy & error moola (200 its) \\",
+         r"\midrule"]  # fmt: skip
+for n in grids:
+    scipy_run, moola_run = runs[n, "1e-2"], np.load(f"results_synthetic/moola/n{n}_beta1e-2.npz")
+    log = pathlib.Path(f"results_synthetic/moola/n{n}_beta1e-2.log").read_text()
+    history = re.findall(r"iteration = (\d+):\s*objective = ([0-9.eE+-]+)", log)
+    within = next(int(k) for k, value in history if float(value) <= 1.001 * float(scipy_run["J_opt"]))
+    lines.append(f"${n}\\times{n}$ & {its(scipy_run)} & {within} & {float(scipy_run['velocity_error']):.3f} & "
+                 f"{float(moola_run['velocity_error']):.3f} \\\\")  # fmt: skip
+lines += [r"\bottomrule", r"\end{tabular}"]
+(out / "synthetic_optimizer_table.tex").write_text("\n".join(lines) + "\n")
+
+# |phi| with arrows. Rows: beta. Columns: phi_true, then the recovered phi per grid.
+vmax = 4.5  # um/min, above the true peak 4.17
+levels = np.linspace(0.0, vmax, 19)
+fig, axes = plt.subplots(len(betas), len(grids) + 1, figsize=(10.5, 7.8), constrained_layout=True)
+
+
+def draw(ax, x, values, title):
+    values = values.reshape(len(x), -1)[:, :2] * mm_per_h_to_um_per_min
+    tc = ax.tricontourf(x[:, 0], x[:, 1], np.linalg.norm(values, axis=1), levels=levels, cmap="Blues", extend="max")
+    lattice = np.linspace(2.0, 38.0, 12)  # arrows at the same points in every panel
+    pick = [np.argmin(np.sum((x - [px, py]) ** 2, axis=1)) for px in lattice for py in lattice]
+    ax.quiver(x[pick, 0], x[pick, 1], values[pick, 0], values[pick, 1], color="#1a1a1a", width=0.004, scale=60)
+    ax.set_title(title, fontsize=9)
+    ax.set_aspect("equal")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    return tc
+
+
+for i, b in enumerate(betas):
+    reference = runs[grids[-1], b]
+    tc = draw(axes[i, 0], reference["xq"], reference["phi_true"], "true" if i == 0 else "")
+    axes[i, 0].set_ylabel(rf"$\beta = {power(b)}$", fontsize=10)
+    for j, n in enumerate(grids):
+        r = runs[n, b]
+        draw(axes[i, j + 1], r["xq"], r["phi_opt"], f"{n} x {n}, error {float(r['velocity_error']):.2f}")
+fig.colorbar(tc, ax=axes, shrink=0.6, label="|phi| (um/min)", ticks=np.arange(0, vmax + 0.01, 1.0))
+fig.savefig(out / "synthetic_beta_grid.pdf")
+plt.close(fig)
+
+# ---------------------------------------------------------------------------------------------
+# C2V_brain at 0.4 mm: beta sweep
+# ---------------------------------------------------------------------------------------------
+folder = pathlib.Path("results_c2v/stride4")
+c2v_betas = ["1e-3", "1e-2", "1e-1", "1e0", "3e0", "1e1"]
+c2v = {b: np.load(folder / f"beta{b}" / "slice.npz") for b in c2v_betas}
+lines = [r"\begin{tabular}{lrrrrr}", r"\toprule",
+         r"$\beta$ & its & misfit & error & $\overline{\cos}$ & speed (true) \\", r"\midrule"]  # fmt: skip
+for b, r in c2v.items():
+    lines.append(
+        f"${power(b)}$ & {its(r)} & {float(r['misfit']):.3f} & {float(r['whole_brain_error']):.2f} & "
+        f"{float(r['whole_brain_cosine']):.2f} & {float(r['whole_brain_speed_opt']):.2f} "
+        f"({float(r['whole_brain_speed_true']):.2f}) \\\\"
+    )
+lines += [r"\midrule", rf"$\varphi_\text{{true}}$ & & {float(c2v[c2v_betas[0]]['misfit_true']):.3f} & & & \\",
+          r"\bottomrule", r"\end{tabular}"]  # fmt: skip
+(out / "c2v_stride4_table.tex").write_text("\n".join(lines) + "\n")
+
+# Mid-height slice: c_obs(t1), c_obs(t2), |phi_true|, then |phi| per beta (log colour scale)
+first = c2v[c2v_betas[0]]
+
+
+def image(r, values):
+    picture = np.full(tuple(r["shape"]), np.nan)
+    picture[r["voxel"][:, 0], r["voxel"][:, 1]] = values
+    return picture.T
+
+
+panels = [(image(first, first["c_t1"]), f"c_obs(t1), max {first['c_t1'].max():.0f}", None),
+          (image(first, first["c_t2"]), f"c_obs(t2), max {first['c_t2'].max():.0f}", None),
+          (image(first, first["speed_true"]), "|phi_true|", "speed")]  # fmt: skip
+panels += [(image(r, r["speed_opt"]), f"beta = {b}, error {float(r['whole_brain_error']):.2f}", "speed") for b, r in c2v.items()]
+speed_norm = matplotlib.colors.LogNorm(vmin=0.05, vmax=50)  # um/s
+fig, axes = plt.subplots(3, 3, figsize=(11, 5.6), constrained_layout=True)
+for ax, (picture, title, kind) in zip(axes.flat, panels):
+    if kind == "speed":
+        im_speed = ax.imshow(picture, origin="lower", norm=speed_norm, cmap="Blues")
+    else:  # each concentration on its own scale, white = 0, black = its maximum
+        ax.imshow(picture, origin="lower", cmap="Greys")
+    ax.set_title(title, fontsize=9)
+    ax.set_xticks([])
+    ax.set_yticks([])
+fig.colorbar(im_speed, ax=axes, shrink=0.6, label="|phi| (um/s)")
+fig.savefig(out / "c2v_stride4_slices.pdf")
+plt.close(fig)
+print(f"wrote figures and tables to {out}/")
