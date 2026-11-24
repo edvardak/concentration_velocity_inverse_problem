@@ -22,12 +22,18 @@ and results.
 | `invert_velocity_c2v.py` | The same inversion on the 3D C2V_brain data |
 | `make_c2v_mesh.py` | C2V voxel data (CSV) → hexahedral mesh + data in one VTKHDF file |
 | `make_figures.py` | Figures and tables of `note/note.tex` from the runs |
-| `validate_against_braintransport.py` | Runs the original code on the synthetic case and compares (legacy FEniCS) |
-| `check_original_tau.py` | Shows the τ (time interval) bug and the D units in the original code |
-| `pi_groups.py` | Péclet and Fourier numbers for the paper's data and for C2V (ufl-units) |
+
+`archive/` holds one-off checks. Their results are in the note, and you do not need them to run
+the inversion:
+
+| file | what it does |
+|---|---|
+| `archive/validate_against_braintransport.py` | Runs the original code on the synthetic case and compares (legacy FEniCS) |
+| `archive/check_original_tau.py` | Shows the τ (time interval) bug and the D units in the original code |
+| `archive/pi_groups.py` | Péclet and Fourier numbers for the paper's data and for C2V (ufl-units) |
 
 The scripts are single files without classes. The comments map each section to the equations in
-the paper.
+the paper. Run all of them from the repository root.
 
 ## Setup
 
@@ -35,7 +41,7 @@ DOLFINx is not on PyPI, so the environment is managed with [pixi](https://pixi.s
 conda-forge for the compiled stack and uv for the PyPI packages.
 
     pixi install                      # DOLFINx 0.11, dolfinx-adjoint 0.4, io4dolfinx, scifem, ...
-    pixi install -e legacy            # only for validate_against_braintransport.py (FEniCS 2019)
+    pixi install -e legacy            # only for archive/validate_against_braintransport.py (FEniCS 2019)
 
 C2V data (git LFS, about 1.6 GB), and the meshes:
 

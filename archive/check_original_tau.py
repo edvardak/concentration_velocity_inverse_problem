@@ -12,7 +12,7 @@ Two independent checks, both run on the original repository's own code and data:
    tau are executed verbatim on the image times in the repository's results/times_per_patient.csv.
 
 Run:  git clone https://github.com/bzapf/braintransport  (checked at commit 870c7ee)
-      pixi run python check_original_tau.py path/to/braintransport
+      pixi run python archive/check_original_tau.py path/to/braintransport
 """
 
 import argparse

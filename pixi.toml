@@ -28,11 +28,11 @@ OPENBLAS_NUM_THREADS = "1"
 # Only needed for --optimizer moola. Moola has no recent PyPI release, so pin a git commit.
 [pypi-dependencies]
 moola = { git = "https://github.com/funsim/moola.git", rev = "bc21812cf186880443376f0146053d91147c5200" }
-# Only needed for check_original_tau.py and pi_groups.py (dimensional analysis).
+# Only needed for archive/check_original_tau.py and archive/pi_groups.py (dimensional analysis).
 ufl-units = { git = "https://github.com/fenics-dolfiny/ufl-units.git", rev = "c0c213e14f8ad45eeaa557d902a7ab4f58134c25" }
 
 # Legacy FEniCS + dolfin-adjoint, to run the original braintransport code as a reference:
-#   pixi run -e legacy python validate_against_braintransport.py ...
+#   pixi run -e legacy python archive/validate_against_braintransport.py ...
 [feature.legacy.dependencies]
 python = "3.11.*"
 fenics = "2019.1.0.*"

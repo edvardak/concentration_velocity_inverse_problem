@@ -6,11 +6,11 @@ step over tau, so the port is run with --n-steps 1 for the comparison:
 
     pixi run python invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 \
         --maxiter 80 --export data/synthetic_1step.npz
-    pixi run -e legacy python validate_against_braintransport.py path/to/braintransport data/synthetic_1step.npz
+    pixi run -e legacy python archive/validate_against_braintransport.py path/to/braintransport data/synthetic_1step.npz
 
 Both use the same mesh (a 'right'-diagonal rectangle) and the same data, mapped between the two
 codes by vertex coordinates. D is passed in mm^2/h, i.e. without the unit slip of the original
-(see check_original_tau.py), so that both solve the same equations.
+(see archive/check_original_tau.py), so that both solve the same equations.
 """
 
 import argparse

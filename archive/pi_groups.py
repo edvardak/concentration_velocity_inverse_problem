@@ -18,7 +18,7 @@ The H1 regularization of eq. (3), ||phi||^2 + ||grad phi||^2, adds terms of diff
 ufl-units rejects it below. It is only defined once a length unit is fixed, so beta's meaning
 depends on the units of the mesh (mm in the paper).
 
-Run:  pixi run python pi_groups.py
+Run:  pixi run python archive/pi_groups.py
 """
 
 import basix.ufl

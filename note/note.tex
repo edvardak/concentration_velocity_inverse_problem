@@ -69,7 +69,7 @@ Discretization: $P_1$/$Q_1$ for $c$, backward Euler with 16 steps (the paper: on
   \item The scalar-$D$ branch of \texttt{diffusion()} raises \texttt{UnboundLocalError}. The $\alpha$/$r$ fits are
         not affected by items 1--3.
 \end{enumerate}
-Reproduce with \texttt{check\_original\_tau.py} and \texttt{validate\_against\_braintransport.py}.
+Reproduce with \texttt{archive/check\_original\_tau.py} and \texttt{archive/validate\_against\_braintransport.py}.
 
 \section{Synthetic 2D study}\label{sec:synthetic}
 Square of side \SI{40}{mm}, $\tau = 18$\,h, true velocity a divergence-free cellular flow (mean
@@ -164,7 +164,7 @@ mesh the reference velocity is sampled at every 4th voxel per axis, so its mean 
   \label{fig:c2v}
 \end{figure}
 
-\paragraph{Péclet numbers} (\texttt{pi\_groups.py}). C2V: $UL/D = 34$--$143$ for the median to mean speed,
+\paragraph{Péclet numbers} (\texttt{archive/pi\_groups.py}). C2V: $UL/D = 34$--$143$ for the median to mean speed,
 cell Péclet number $Uh/D = 0.3$--$1.4$ at \SI{0.1}{mm} and $4\times$ that at \SI{0.4}{mm}. Transport is
 advection-dominated, and plain Galerkin (ours and the paper's) may oscillate where $Uh/(2D) > 1$.
 
