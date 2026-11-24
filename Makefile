@@ -19,10 +19,10 @@ C2V_STRIDE4 = $(C2V_DATA)/$(C2V_STEM)_stride4.vtkhdf
 # The runs in note/note.pdf (src/make_figures.py reads them)
 GRIDS = 24 48 96
 BETAS = 1e-3 1e-2 1e-1
-BETA_GRID = $(foreach n,$(GRIDS),$(foreach b,$(BETAS),results_synthetic/beta_grid/n$(n)_beta$(b).npz))
-FULL_H1 = $(foreach b,1e-4 1e-3 1e-2,results_synthetic/full_H1/n48_beta$(b).npz)
-MOOLA = $(foreach n,$(GRIDS),results_synthetic/moola/n$(n)_beta1e-2.npz)
-C2V_STRIDE4_RUNS = $(foreach b,1e-3 1e-2 1e-1 1e0 3e0 1e1,results_c2v/stride4/beta$(b)/slice.npz)
+BETA_GRID = $(foreach n,$(GRIDS),$(foreach b,$(BETAS),results/synthetic/beta_grid/n$(n)_beta$(b).npz))
+FULL_H1 = $(foreach b,1e-4 1e-3 1e-2,results/synthetic/full_H1/n48_beta$(b).npz)
+MOOLA = $(foreach n,$(GRIDS),results/synthetic/moola/n$(n)_beta1e-2.npz)
+C2V_STRIDE4_RUNS = $(foreach b,1e-3 1e-2 1e-1 1e0 3e0 1e1,results/c2v/stride4/beta$(b)/slice.npz)
 
 # n48_beta1e-2 -> 48 and 1e-2
 cells = $(word 1,$(subst _beta, ,$(1)))
@@ -32,8 +32,8 @@ beta = $(word 2,$(subst _beta, ,$(1)))
 
 help:
 	@echo "make install        pixi environment"
-	@echo "make synthetic      synthetic 2D runs of the note (results_synthetic/)"
-	@echo "make c2v            C2V beta sweep at 0.4 mm (results_c2v/stride4/); NP=<ranks> per run"
+	@echo "make synthetic      synthetic 2D runs of the note (results/synthetic/)"
+	@echo "make c2v            C2V beta sweep at 0.4 mm (results/c2v/stride4/); NP=<ranks> per run"
 	@echo "make figures        tables and figures of the note, from the runs"
 	@echo "make note           note/note.pdf (makes the runs and figures first if missing)"
 	@echo "make taylor         Taylor test of the gradient (synthetic, quick)"
@@ -50,29 +50,29 @@ install:
 # --- Synthetic 2D (src/invert_velocity.py) ---------------------------------------------------------
 synthetic: $(BETA_GRID) $(FULL_H1) $(MOOLA)
 
-results_synthetic/beta_grid/n%.npz: | src/invert_velocity.py
+results/synthetic/beta_grid/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
 	$(PYTHON) src/invert_velocity.py --cells $(call cells,$*) --beta $(call beta,$*) \
 		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
 
-results_synthetic/full_H1/n%.npz: | src/invert_velocity.py
+results/synthetic/full_H1/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
 	$(PYTHON) src/invert_velocity.py --regularization H1 --cells $(call cells,$*) --beta $(call beta,$*) \
 		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
 
-results_synthetic/moola/n%.npz: | src/invert_velocity.py
+results/synthetic/moola/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
 	$(PYTHON) src/invert_velocity.py --optimizer moola --inner-product H1 --maxiter 200 \
 		--cells $(call cells,$*) --beta $(call beta,$*) \
 		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
 
 taylor:
-	$(PYTHON) src/invert_velocity.py --taylor --maxiter 1 --output results_synthetic/taylor
+	$(PYTHON) src/invert_velocity.py --taylor --maxiter 1 --output results/synthetic/taylor
 
 # --- C2V_brain 3D (src/invert_velocity_c2v.py) -----------------------------------------------------
 c2v: $(C2V_STRIDE4_RUNS)
 
-results_c2v/stride4/beta%/slice.npz: | $(C2V_STRIDE4) src/invert_velocity_c2v.py
+results/c2v/stride4/beta%/slice.npz: | $(C2V_STRIDE4) src/invert_velocity_c2v.py
 	@mkdir -p $(@D)
 	pixi run mpirun -n $(NP) python src/invert_velocity_c2v.py --data $(C2V_STRIDE4) --beta $* \
 		--output $(@D) > $(@D).log 2>&1

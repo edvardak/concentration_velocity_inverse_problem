@@ -69,7 +69,7 @@ parser.add_argument("--inner-product", choices=["L2", "H1"], default="H1", help=
 parser.add_argument("--taylor", action="store_true", help="run a Taylor test of the gradient first")
 parser.add_argument("--check-forward", action="store_true", help="only compare phi = 0 and phi_true, then stop")
 parser.add_argument("--no-lu-reuse", action="store_true", help="refactorize at every time step (for checking)")
-parser.add_argument("--output", type=pathlib.Path, default=pathlib.Path("results_c2v"))
+parser.add_argument("--output", type=pathlib.Path, default=pathlib.Path("results/c2v"))
 args = parser.parse_args()
 
 comm = MPI.COMM_WORLD

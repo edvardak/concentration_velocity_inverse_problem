@@ -1,17 +1,17 @@
 """Figures and LaTeX tables for note/note.tex, from the runs below (each writes .npz files).
 
-Synthetic, beta x grid, H1 seminorm (results_synthetic/beta_grid):
+Synthetic, beta x grid, H1 seminorm (results/synthetic/beta_grid):
     pixi run python src/invert_velocity.py --cells N --beta B \
-        --output results_synthetic/beta_grid/nN_betaB --export results_synthetic/beta_grid/nN_betaB.npz
-Synthetic, the paper's full H1 norm (results_synthetic/full_H1):
+        --output results/synthetic/beta_grid/nN_betaB --export results/synthetic/beta_grid/nN_betaB.npz
+Synthetic, the paper's full H1 norm (results/synthetic/full_H1):
     pixi run python src/invert_velocity.py --regularization H1 --beta B \
-        --output results_synthetic/full_H1/n48_betaB --export results_synthetic/full_H1/n48_betaB.npz
-Synthetic, moola with the H1 Riesz map, 200 iterations (results_synthetic/moola):
+        --output results/synthetic/full_H1/n48_betaB --export results/synthetic/full_H1/n48_betaB.npz
+Synthetic, moola with the H1 Riesz map, 200 iterations (results/synthetic/moola):
     pixi run python src/invert_velocity.py --optimizer moola --inner-product H1 --cells N --maxiter 200 \
-        --output results_synthetic/moola/nN_beta1e-2 --export results_synthetic/moola/nN_beta1e-2.npz
-C2V_brain at 0.4 mm (results_c2v/stride4):
+        --output results/synthetic/moola/nN_beta1e-2 --export results/synthetic/moola/nN_beta1e-2.npz
+C2V_brain at 0.4 mm (results/c2v/stride4):
     pixi run mpirun -n 2 python src/invert_velocity_c2v.py --data data/C2V_brain/<...>_stride4.vtkhdf --beta B \
-        --output results_c2v/stride4/betaB
+        --output results/c2v/stride4/betaB
 
 Run:  pixi run python src/make_figures.py
 """
@@ -46,7 +46,7 @@ def its(r):
 # ---------------------------------------------------------------------------------------------
 # Synthetic: beta x grid (H1 seminorm), and the full H1 norm on 48 x 48
 # ---------------------------------------------------------------------------------------------
-folder = pathlib.Path("results_synthetic/beta_grid")
+folder = pathlib.Path("results/synthetic/beta_grid")
 grids, betas = [24, 48, 96], ["1e-3", "1e-2", "1e-1"]
 runs = {(n, b): np.load(folder / f"n{n}_beta{b}.npz") for n in grids for b in betas}
 noise = {n: noise_level(folder / f"n{n}_beta{betas[0]}.log") for n in grids}
@@ -74,7 +74,7 @@ lines += [
 ]
 (out / "synthetic_beta_grid_table.tex").write_text("\n".join(lines) + "\n")
 
-full = {b: np.load(f"results_synthetic/full_H1/n48_beta{b}.npz") for b in ["1e-4", "1e-3", "1e-2"]}
+full = {b: np.load(f"results/synthetic/full_H1/n48_beta{b}.npz") for b in ["1e-4", "1e-3", "1e-2"]}
 lines = [r"\begin{tabular}{llrrrr}", r"\toprule",
          r"regularization & $\beta$ & error & speed & misfit & its \\", r"\midrule"]  # fmt: skip
 for b, r in full.items():
@@ -92,8 +92,8 @@ lines = [r"\begin{tabular}{lrrrr}", r"\toprule",
          r"grid & scipy: its to convergence & moola: its to 0.1\,\% & error scipy & error moola (200 its) \\",
          r"\midrule"]  # fmt: skip
 for n in grids:
-    scipy_run, moola_run = runs[n, "1e-2"], np.load(f"results_synthetic/moola/n{n}_beta1e-2.npz")
-    log = pathlib.Path(f"results_synthetic/moola/n{n}_beta1e-2.log").read_text()
+    scipy_run, moola_run = runs[n, "1e-2"], np.load(f"results/synthetic/moola/n{n}_beta1e-2.npz")
+    log = pathlib.Path(f"results/synthetic/moola/n{n}_beta1e-2.log").read_text()
     history = re.findall(r"iteration = (\d+):\s*objective = ([0-9.eE+-]+)", log)
     within = next(int(k) for k, value in history if float(value) <= 1.001 * float(scipy_run["J_opt"]))
     lines.append(f"${n}\\times{n}$ & {its(scipy_run)} & {within} & {float(scipy_run['velocity_error']):.3f} & "
@@ -134,7 +134,7 @@ plt.close(fig)
 # ---------------------------------------------------------------------------------------------
 # C2V_brain at 0.4 mm: beta sweep
 # ---------------------------------------------------------------------------------------------
-folder = pathlib.Path("results_c2v/stride4")
+folder = pathlib.Path("results/c2v/stride4")
 c2v_betas = ["1e-3", "1e-2", "1e-1", "1e0", "3e0", "1e1"]
 c2v = {b: np.load(folder / f"beta{b}" / "slice.npz") for b in c2v_betas}
 lines = [r"\begin{tabular}{lrrrrr}", r"\toprule",

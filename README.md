@@ -68,7 +68,7 @@ The `Makefile` holds every run in the note. A run is made only when its result f
 Single runs by hand:
 
     # Synthetic (about 5 min on 48 x 48). Writes <output>.png and <output>_{phi,c}.bp (ParaView)
-    pixi run python src/invert_velocity.py --cells 48 --beta 1e-2 --output results_synthetic/run
+    pixi run python src/invert_velocity.py --cells 48 --beta 1e-2 --output results/synthetic/run
     pixi run python src/invert_velocity.py --taylor --maxiter 1          # gradient check
     # The paper's setup
     pixi run python src/invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 --maxiter 80
@@ -76,7 +76,7 @@ Single runs by hand:
     # C2V at 0.4 mm (MPI is optional; results do not depend on the number of ranks)
     pixi run mpirun -n 2 python src/invert_velocity_c2v.py \
         --data data/C2V_brain/Realistic_permeableTwoSource_noVent_structured_stride4.vtkhdf \
-        --beta 10 --output results_c2v/stride4/beta1e1
+        --beta 10 --output results/c2v/stride4/beta1e1
     pixi run python src/invert_velocity_c2v.py --data <...> --check-forward   # φ = 0 vs. the reference velocity
 
 To view the `.bp` files in ParaView, open the `.bp` folder and choose the ADIOS2VTXReader.
