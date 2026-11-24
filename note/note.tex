@@ -39,8 +39,8 @@ Discretization: $P_1$/$Q_1$ for $c$, backward Euler with 16 steps (the paper: on
 
 \section{Implementation and verification}
 \begin{itemize}
-  \item Scripts: \texttt{invert\_velocity.py} (synthetic 2D), \texttt{invert\_velocity\_c2v.py} (C2V\_brain),
-        \texttt{make\_c2v\_mesh.py} (voxels to a hexahedral mesh, VTKHDF). Single scripts, no classes.
+  \item Scripts: \texttt{src/invert\_velocity.py} (synthetic 2D), \texttt{src/invert\_velocity\_c2v.py} (C2V\_brain),
+        \texttt{src/make\_c2v\_mesh.py} (voxels to a hexahedral mesh, VTKHDF). Single scripts, no classes.
         Environment: pixi (DOLFINx is not on PyPI).
   \item The transport matrix is the same at every time step, so one LU factorization serves all steps of a
         forward solve, and one of the transpose all steps of the adjoint: 49 instead of 456 factorizations in a
@@ -126,7 +126,7 @@ next candidate.
 \paragraph{Data.} A rodent-sized brain on a \SI{0.1}{mm} voxel grid (503,175 voxels), 91 concentration
 snapshots (taken as minutes), constant $D = \SI{2.4e-10}{m^2/s}$, and a reference velocity: $|u|$ has median
 $0.81$, mean $3.4$ and maximum \SI{526}{\micro\metre\per\second}, so a few fast channels near the sources
-dominate. \texttt{make\_c2v\_mesh.py} puts one $Q_1$ vertex at each voxel centre (474k hexahedra), so the
+dominate. \texttt{src/make\_c2v\_mesh.py} puts one $Q_1$ vertex at each voxel centre (474k hexahedra), so the
 data need no interpolation; \texttt{--stride} 2 or 4 gives \SI{0.2}{mm} or \SI{0.4}{mm} meshes. The inversion
 uses $t_1 = 5$, $t_2 = 30$\,min, 16 steps, and boundary values from the snapshots.
 

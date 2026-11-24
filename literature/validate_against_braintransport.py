@@ -1,10 +1,10 @@
-"""Run the original velocity inversion on the synthetic case of invert_velocity.py, and compare.
+"""Run the original velocity inversion on the synthetic case of src/invert_velocity.py, and compare.
 
 The original is compute_ocd_reduced() from braintransport/optimal_velocity/compute_ocd_reduced.py
 (legacy FEniCS 2019 + dolfin-adjoint), imported and called unchanged. It takes one backward Euler
 step over tau, so the port is run with --n-steps 1 for the comparison:
 
-    pixi run python invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 \
+    pixi run python src/invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 \
         --maxiter 80 --export data/synthetic_1step.npz
     pixi run -e legacy python literature/validate_against_braintransport.py path/to/braintransport data/synthetic_1step.npz
 
@@ -24,7 +24,7 @@ from dolfin import FunctionSpace, MeshFunction, Point, VectorFunctionSpace, asse
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("braintransport", type=pathlib.Path, help="path to a clone of bzapf/braintransport")
-parser.add_argument("export", type=pathlib.Path, help=".npz written by invert_velocity.py --export")
+parser.add_argument("export", type=pathlib.Path, help=".npz written by src/invert_velocity.py --export")
 args = parser.parse_args()
 
 sys.path.insert(0, str(args.braintransport / "optimal_velocity"))
@@ -79,7 +79,7 @@ phi_true = from_port(Q, port["xq"], port["phi_true"])
 # (Its branch for a single D raises UnboundLocalError: dx is assigned only in the other branch.)
 # ---------------------------------------------------------------------------------------------
 # The port's regions: gray matter (1) within cortex_width of the boundary, white matter (2) inside,
-# decided by cell midpoint as in invert_velocity.py
+# decided by cell midpoint as in src/invert_velocity.py
 subdomains = MeshFunction("size_t", mesh, mesh.topology().dim(), 0)
 for cell in cells(mesh):
     p = cell.midpoint()

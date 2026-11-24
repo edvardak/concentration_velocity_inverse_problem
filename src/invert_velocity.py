@@ -18,7 +18,7 @@ the H1 seminorm |phi|^2_H1 = ||grad phi||^2 (default), or the paper's full H1 no
 The data here are synthetic (2D square, known phi_true), so recovery can be measured.
 Units: mm and hours, so phi is in mm/h (x 1000/60 gives um/min as reported in the paper).
 
-Run:  pixi run python invert_velocity.py [--cells 48] [--beta 1e-2] [--taylor] ...
+Run:  pixi run python src/invert_velocity.py [--cells 48] [--beta 1e-2] [--taylor] ...
       The paper's setup: --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 --maxiter 80
 """
 

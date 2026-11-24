@@ -11,7 +11,7 @@ Writes data/C2V_brain/<csv stem>[_stride<s>].vtkhdf (VTKHDF, via io4dolfinx; ope
     concentration c at times 0, 1, ..., T-1 (the snapshots c@t=0 ... c@t=T-1).
 Read it in parallel with io4dolfinx.read_mesh and io4dolfinx.read_point_data.
 
-Run:  pixi run python make_c2v_mesh.py [--csv <file>] [--stride 4]
+Run:  pixi run python src/make_c2v_mesh.py [--csv <file>] [--stride 4]
 """
 
 import argparse

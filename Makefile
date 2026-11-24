@@ -16,7 +16,7 @@ C2V_DATA = data/C2V_brain
 C2V_STEM = Realistic_permeableTwoSource_noVent_structured
 C2V_STRIDE4 = $(C2V_DATA)/$(C2V_STEM)_stride4.vtkhdf
 
-# The runs in note/note.pdf (make_figures.py reads them)
+# The runs in note/note.pdf (src/make_figures.py reads them)
 GRIDS = 24 48 96
 BETAS = 1e-3 1e-2 1e-1
 BETA_GRID = $(foreach n,$(GRIDS),$(foreach b,$(BETAS),results_synthetic/beta_grid/n$(n)_beta$(b).npz))
@@ -47,44 +47,44 @@ help:
 install:
 	pixi install
 
-# --- Synthetic 2D (invert_velocity.py) -------------------------------------------------------------
+# --- Synthetic 2D (src/invert_velocity.py) ---------------------------------------------------------
 synthetic: $(BETA_GRID) $(FULL_H1) $(MOOLA)
 
-results_synthetic/beta_grid/n%.npz: | invert_velocity.py
+results_synthetic/beta_grid/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
-	$(PYTHON) invert_velocity.py --cells $(call cells,$*) --beta $(call beta,$*) \
+	$(PYTHON) src/invert_velocity.py --cells $(call cells,$*) --beta $(call beta,$*) \
 		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
 
-results_synthetic/full_H1/n%.npz: | invert_velocity.py
+results_synthetic/full_H1/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
-	$(PYTHON) invert_velocity.py --regularization H1 --cells $(call cells,$*) --beta $(call beta,$*) \
+	$(PYTHON) src/invert_velocity.py --regularization H1 --cells $(call cells,$*) --beta $(call beta,$*) \
 		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
 
-results_synthetic/moola/n%.npz: | invert_velocity.py
+results_synthetic/moola/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
-	$(PYTHON) invert_velocity.py --optimizer moola --inner-product H1 --maxiter 200 \
+	$(PYTHON) src/invert_velocity.py --optimizer moola --inner-product H1 --maxiter 200 \
 		--cells $(call cells,$*) --beta $(call beta,$*) \
 		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
 
 taylor:
-	$(PYTHON) invert_velocity.py --taylor --maxiter 1 --output results_synthetic/taylor
+	$(PYTHON) src/invert_velocity.py --taylor --maxiter 1 --output results_synthetic/taylor
 
-# --- C2V_brain 3D (invert_velocity_c2v.py) ---------------------------------------------------------
+# --- C2V_brain 3D (src/invert_velocity_c2v.py) -----------------------------------------------------
 c2v: $(C2V_STRIDE4_RUNS)
 
-results_c2v/stride4/beta%/slice.npz: | $(C2V_STRIDE4) invert_velocity_c2v.py
+results_c2v/stride4/beta%/slice.npz: | $(C2V_STRIDE4) src/invert_velocity_c2v.py
 	@mkdir -p $(@D)
-	pixi run mpirun -n $(NP) python invert_velocity_c2v.py --data $(C2V_STRIDE4) --beta $* \
+	pixi run mpirun -n $(NP) python src/invert_velocity_c2v.py --data $(C2V_STRIDE4) --beta $* \
 		--output $(@D) > $(@D).log 2>&1
 
 check-forward: | $(C2V_STRIDE4)
-	$(PYTHON) invert_velocity_c2v.py --data $(C2V_STRIDE4) --check-forward
+	$(PYTHON) src/invert_velocity_c2v.py --data $(C2V_STRIDE4) --check-forward
 
 # Mesh and data in one VTKHDF file. Also: make data/C2V_brain/<stem>_stride2.vtkhdf (0.2 mm)
 $(C2V_DATA)/%_stride4.vtkhdf: $(C2V_DATA)/%.csv
-	$(PYTHON) make_c2v_mesh.py --csv $*.csv --stride 4
+	$(PYTHON) src/make_c2v_mesh.py --csv $*.csv --stride 4
 $(C2V_DATA)/%_stride2.vtkhdf: $(C2V_DATA)/%.csv
-	$(PYTHON) make_c2v_mesh.py --csv $*.csv --stride 2
+	$(PYTHON) src/make_c2v_mesh.py --csv $*.csv --stride 2
 
 # The clone needs git-lfs and is about 1.6 GB
 $(C2V_DATA)/$(C2V_STEM).csv:
@@ -94,7 +94,7 @@ $(C2V_DATA)/$(C2V_STEM).csv:
 
 # --- Note --------------------------------------------------------------------------------------------
 figures: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(C2V_STRIDE4_RUNS)
-	$(PYTHON) make_figures.py
+	$(PYTHON) src/make_figures.py
 
 note: figures
 	cd note && latexmk -pdf -interaction=nonstopmode -quiet note.tex && latexmk -c note.tex
@@ -106,7 +106,7 @@ validate: data/synthetic_1step.npz | $(BRAINTRANSPORT)
 # The port in the paper's setup
 data/synthetic_1step.npz:
 	@mkdir -p $(@D)
-	$(PYTHON) invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 \
+	$(PYTHON) src/invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 \
 		--maxiter 80 --output data/synthetic_1step --export $@
 
 check-tau: | $(BRAINTRANSPORT)

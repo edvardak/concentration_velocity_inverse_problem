@@ -1,19 +1,19 @@
 """Figures and LaTeX tables for note/note.tex, from the runs below (each writes .npz files).
 
 Synthetic, beta x grid, H1 seminorm (results_synthetic/beta_grid):
-    pixi run python invert_velocity.py --cells N --beta B \
+    pixi run python src/invert_velocity.py --cells N --beta B \
         --output results_synthetic/beta_grid/nN_betaB --export results_synthetic/beta_grid/nN_betaB.npz
 Synthetic, the paper's full H1 norm (results_synthetic/full_H1):
-    pixi run python invert_velocity.py --regularization H1 --beta B \
+    pixi run python src/invert_velocity.py --regularization H1 --beta B \
         --output results_synthetic/full_H1/n48_betaB --export results_synthetic/full_H1/n48_betaB.npz
 Synthetic, moola with the H1 Riesz map, 200 iterations (results_synthetic/moola):
-    pixi run python invert_velocity.py --optimizer moola --inner-product H1 --cells N --maxiter 200 \
+    pixi run python src/invert_velocity.py --optimizer moola --inner-product H1 --cells N --maxiter 200 \
         --output results_synthetic/moola/nN_beta1e-2 --export results_synthetic/moola/nN_beta1e-2.npz
 C2V_brain at 0.4 mm (results_c2v/stride4):
-    pixi run mpirun -n 2 python invert_velocity_c2v.py --data data/C2V_brain/<...>_stride4.vtkhdf --beta B \
+    pixi run mpirun -n 2 python src/invert_velocity_c2v.py --data data/C2V_brain/<...>_stride4.vtkhdf --beta B \
         --output results_c2v/stride4/betaB
 
-Run:  pixi run python make_figures.py
+Run:  pixi run python src/make_figures.py
 """
 
 import pathlib

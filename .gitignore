@@ -2,7 +2,7 @@
 .pixi/
 # downloaded data (C2V_brain CSVs are ~372 MB each) and derived meshes
 data/
-# generated outputs (runs take hours; make_figures.py reads them)
+# generated outputs (runs take hours; src/make_figures.py reads them)
 results_synthetic/
 results_c2v/
 *.png

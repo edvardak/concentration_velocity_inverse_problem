@@ -18,10 +18,10 @@ and results.
 
 | file | what it does |
 |---|---|
-| `invert_velocity.py` | Inversion on a synthetic 2D case with a known velocity (the main script to read) |
-| `invert_velocity_c2v.py` | The same inversion on the 3D C2V_brain data |
-| `make_c2v_mesh.py` | C2V voxel data (CSV) → hexahedral mesh + data in one VTKHDF file |
-| `make_figures.py` | Figures and tables of `note/note.tex` from the runs |
+| `src/invert_velocity.py` | Inversion on a synthetic 2D case with a known velocity (the main script to read) |
+| `src/invert_velocity_c2v.py` | The same inversion on the 3D C2V_brain data |
+| `src/make_c2v_mesh.py` | C2V voxel data (CSV) → hexahedral mesh + data in one VTKHDF file |
+| `src/make_figures.py` | Figures and tables of `note/note.tex` from the runs |
 | `Makefile` | All runs, figures and the note; `make` lists the targets |
 
 `literature/` holds the comparison with previous work: the paper, and one-off checks of the
@@ -49,9 +49,9 @@ C2V data (git LFS, about 1.6 GB), and the meshes (`make c2v` does the first thre
 
     git clone https://github.com/Vaezi92/C2V_brain ../C2V_brain      # needs git-lfs; checked at f49169e
     mkdir -p data/C2V_brain && cp ../C2V_brain/Synthetic_data/* data/C2V_brain/
-    pixi run python make_c2v_mesh.py --stride 4    # 0.4 mm, 6k cells: tests
-    pixi run python make_c2v_mesh.py --stride 2    # 0.2 mm, 56k cells
-    pixi run python make_c2v_mesh.py               # 0.1 mm (the data's resolution), 474k cells
+    pixi run python src/make_c2v_mesh.py --stride 4    # 0.4 mm, 6k cells: tests
+    pixi run python src/make_c2v_mesh.py --stride 2    # 0.2 mm, 56k cells
+    pixi run python src/make_c2v_mesh.py               # 0.1 mm (the data's resolution), 474k cells
 
 ## Run
 
@@ -68,16 +68,16 @@ The `Makefile` holds every run in the note. A run is made only when its result f
 Single runs by hand:
 
     # Synthetic (about 5 min on 48 x 48). Writes <output>.png and <output>_{phi,c}.bp (ParaView)
-    pixi run python invert_velocity.py --cells 48 --beta 1e-2 --output results_synthetic/run
-    pixi run python invert_velocity.py --taylor --maxiter 1          # gradient check
+    pixi run python src/invert_velocity.py --cells 48 --beta 1e-2 --output results_synthetic/run
+    pixi run python src/invert_velocity.py --taylor --maxiter 1          # gradient check
     # The paper's setup
-    pixi run python invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 --maxiter 80
+    pixi run python src/invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 --maxiter 80
 
     # C2V at 0.4 mm (MPI is optional; results do not depend on the number of ranks)
-    pixi run mpirun -n 2 python invert_velocity_c2v.py \
+    pixi run mpirun -n 2 python src/invert_velocity_c2v.py \
         --data data/C2V_brain/Realistic_permeableTwoSource_noVent_structured_stride4.vtkhdf \
         --beta 10 --output results_c2v/stride4/beta1e1
-    pixi run python invert_velocity_c2v.py --data <...> --check-forward   # φ = 0 vs. the reference velocity
+    pixi run python src/invert_velocity_c2v.py --data <...> --check-forward   # φ = 0 vs. the reference velocity
 
 To view the `.bp` files in ParaView, open the `.bp` folder and choose the ADIOS2VTXReader.
 

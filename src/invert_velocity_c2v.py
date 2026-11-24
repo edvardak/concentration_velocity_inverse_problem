@@ -25,8 +25,8 @@ not state a unit.
 Runs in parallel: io4dolfinx reads and distributes the mesh, and gives each rank the data of its
 own dofs. The scipy optimizer runs identically on every rank, on the gathered dof vector.
 
-Run:  pixi run python make_c2v_mesh.py [--stride 4]
-      pixi run mpirun -n 4 python invert_velocity_c2v.py [--data data/C2V_brain/<...>_stride4.vtkhdf] [--taylor]
+Run:  pixi run python src/make_c2v_mesh.py [--stride 4]
+      pixi run mpirun -n 4 python src/invert_velocity_c2v.py [--data data/C2V_brain/<...>_stride4.vtkhdf] [--taylor]
 """
 
 import argparse
