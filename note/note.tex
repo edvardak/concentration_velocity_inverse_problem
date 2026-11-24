@@ -83,7 +83,7 @@ $\|\varphi - \varphi_\text{true}\|/\|\varphi_\text{true}\|$; \emph{speed}: mean 
 \paragraph{Full norm vs.\ seminorm} ($48\times48$):
 \begin{center}
 \small
-\input{synthetic_norm_table.tex}
+\input{figures/synthetic_norm_table.tex}
 \end{center}
 With the full norm the error does not go below $0.62$ for any $\beta$, and the speed falls as $\beta$ grows
 ($2.30 \to 1.28$): in mm, $|\nabla\varphi|^2 \approx (\pi/\SI{40}{mm})^2|\varphi|^2$ for this flow, so the
@@ -95,7 +95,7 @@ the paper's 80 are close to that.
 discrepancy principle aims for.
 \begin{center}
 \small
-\input{synthetic_beta_grid_table.tex}
+\input{figures/synthetic_beta_grid_table.tex}
 \end{center}
 \begin{itemize}
   \item \textbf{Grid:} $48\times48$ and $96\times96$ give the same error for each $\beta$; only $24\times24$
@@ -110,7 +110,7 @@ discrepancy principle aims for.
 (\texttt{--optimizer moola --inner-product H1}) against scipy:
 \begin{center}
 \small
-\input{synthetic_optimizer_table.tex}
+\input{figures/synthetic_optimizer_table.tex}
 \end{center}
 moola reaches the same solution in $4$--$5\times$ fewer iterations, but the count still grows with the
 mesh. Its built-in $H^1$ map uses the conforming form $\int \varphi\cdot\psi + \nabla\varphi:\nabla\psi$ and
@@ -119,7 +119,7 @@ next candidate.
 
 \begin{figure}[ht]
   \centering
-  \includegraphics[width=0.95\textwidth]{synthetic_beta_grid.pdf}
+  \includegraphics[width=0.95\textwidth]{figures/synthetic_beta_grid.pdf}
   \caption{Synthetic: $|\varphi|$ with arrows. Left: true velocity. Rows: $\beta$. Columns: inversion grid.}
 \end{figure}
 
@@ -141,7 +141,7 @@ the angle between $\varphi$ and $\varphi_\text{true}$; mean speeds in \si{\micro
 mesh the reference velocity is sampled at every 4th voxel per axis, so its mean is $2.80$, not $3.4$):
 \begin{center}
 \small
-\input{c2v_stride4_table.tex}
+\input{figures/c2v_stride4_table.tex}
 \end{center}
 \begin{itemize}
   \item \textbf{The discrepancy principle picks $\beta \approx 10$}: there the misfit equals the model error.
@@ -158,7 +158,7 @@ mesh the reference velocity is sampled at every 4th voxel per axis, so its mean 
 
 \begin{figure}[ht]
   \centering
-  \includegraphics[width=\textwidth]{c2v_stride4_slices.pdf}
+  \includegraphics[width=\textwidth]{figures/c2v_stride4_slices.pdf}
   \caption{C2V at \SI{0.4}{mm}, a horizontal slice through the middle of the brain. Top: the data at $t_1$ and
            $t_2$ (each on its own grey scale) and the reference speed. Below: the recovered speed per $\beta$.
            Speed on a log scale.}

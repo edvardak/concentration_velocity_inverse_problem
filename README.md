@@ -21,7 +21,7 @@ and results.
 | `src/invert_velocity.py` | Inversion on a synthetic 2D case with a known velocity (the main script to read) |
 | `src/invert_velocity_c2v.py` | The same inversion on the 3D C2V_brain data |
 | `src/make_c2v_mesh.py` | C2V voxel data (CSV) → hexahedral mesh + data in one VTKHDF file |
-| `src/make_figures.py` | Figures and tables of `note/note.tex` from the runs |
+| `src/make_figures.py` | Figures and tables of the note (into `note/figures/`) from the runs |
 | `Makefile` | All runs, figures and the note; `make` lists the targets |
 
 `literature/` holds the comparison with previous work: the paper, and one-off checks of the

@@ -1,4 +1,4 @@
-"""Figures and LaTeX tables for note/note.tex, from the runs below (each writes .npz files).
+"""Figures and LaTeX tables for note/note.tex (written to note/figures/), from the runs below (each writes .npz files).
 
 Synthetic, beta x grid, H1 seminorm (results/synthetic/beta_grid):
     pixi run python src/invert_velocity.py --cells N --beta B \
@@ -23,7 +23,7 @@ import matplotlib.colors
 import matplotlib.pyplot as plt
 import numpy as np
 
-out = pathlib.Path("note")
+out = pathlib.Path("note/figures")
 mm_per_h_to_um_per_min = 1000.0 / 60.0
 no_date = {"CreationDate": None}  # the same figure gives the same file (no git diff)
 
