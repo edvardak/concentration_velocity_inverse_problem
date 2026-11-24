@@ -56,7 +56,7 @@ parser.add_argument("--cells", type=int, default=48, help="mesh cells per side")
 parser.add_argument("--cells-data", type=int, default=192, help="mesh cells per side for the synthetic data")
 parser.add_argument("--taylor", action="store_true", help="run a Taylor test of the gradient first")
 parser.add_argument("--output", default="velocity_inversion", help="prefix of the .png and the ParaView .bp files")
-parser.add_argument("--export", type=str, help="write data, results and metrics to this .npz (archive/validate_against_braintransport.py, make_figures.py)")
+parser.add_argument("--export", type=str, help="write data, results and metrics to this .npz (literature/validate_against_braintransport.py, make_figures.py)")
 parser.add_argument("--no-lu-reuse", action="store_true", help="refactorize at every time step (for checking)")
 args = parser.parse_args()
 

@@ -1,0 +1,122 @@
+# Runs, figures and note. `make` lists the targets.
+#
+# The runs take long (synthetic: minutes to an hour each; C2V 0.4 mm: up to an hour each), so a run is
+# only made when its result file is missing. Changing a script does NOT start the runs again: delete the
+# results (or use `make -B <target>`) to repeat them. Independent runs go in parallel with `make -j N`.
+
+PYTHON = pixi run python
+# MPI ranks per C2V run
+NP ?= 1
+# github.com/Vaezi92/C2V_brain (git LFS)
+C2V_REPO ?= ../C2V_brain
+# github.com/bzapf/braintransport, checked at 870c7ee
+BRAINTRANSPORT ?= ../braintransport
+
+C2V_DATA = data/C2V_brain
+C2V_STEM = Realistic_permeableTwoSource_noVent_structured
+C2V_STRIDE4 = $(C2V_DATA)/$(C2V_STEM)_stride4.vtkhdf
+
+# The runs in note/note.pdf (make_figures.py reads them)
+GRIDS = 24 48 96
+BETAS = 1e-3 1e-2 1e-1
+BETA_GRID = $(foreach n,$(GRIDS),$(foreach b,$(BETAS),results_synthetic/beta_grid/n$(n)_beta$(b).npz))
+FULL_H1 = $(foreach b,1e-4 1e-3 1e-2,results_synthetic/full_H1/n48_beta$(b).npz)
+MOOLA = $(foreach n,$(GRIDS),results_synthetic/moola/n$(n)_beta1e-2.npz)
+C2V_STRIDE4_RUNS = $(foreach b,1e-3 1e-2 1e-1 1e0 3e0 1e1,results_c2v/stride4/beta$(b)/slice.npz)
+
+# n48_beta1e-2 -> 48 and 1e-2
+cells = $(word 1,$(subst _beta, ,$(1)))
+beta = $(word 2,$(subst _beta, ,$(1)))
+
+.PHONY: help install synthetic c2v figures note taylor check-forward validate check-tau pi-groups clean
+
+help:
+	@echo "make install        pixi environment"
+	@echo "make synthetic      synthetic 2D runs of the note (results_synthetic/)"
+	@echo "make c2v            C2V beta sweep at 0.4 mm (results_c2v/stride4/); NP=<ranks> per run"
+	@echo "make figures        tables and figures of the note, from the runs"
+	@echo "make note           note/note.pdf (makes the runs and figures first if missing)"
+	@echo "make taylor         Taylor test of the gradient (synthetic, quick)"
+	@echo "make check-forward  C2V: misfit with phi = 0 and with the reference velocity"
+	@echo "make validate       compare with the original braintransport code (literature/)"
+	@echo "make check-tau      the tau and D-units findings in the original code (literature/)"
+	@echo "make pi-groups      Peclet and Fourier numbers (literature/)"
+	@echo "make clean          LaTeX auxiliary files"
+	@echo "Example: make -j 6 c2v   (six C2V runs at once, about an hour)"
+
+install:
+	pixi install
+
+# --- Synthetic 2D (invert_velocity.py) -------------------------------------------------------------
+synthetic: $(BETA_GRID) $(FULL_H1) $(MOOLA)
+
+results_synthetic/beta_grid/n%.npz: | invert_velocity.py
+	@mkdir -p $(@D)
+	$(PYTHON) invert_velocity.py --cells $(call cells,$*) --beta $(call beta,$*) \
+		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
+
+results_synthetic/full_H1/n%.npz: | invert_velocity.py
+	@mkdir -p $(@D)
+	$(PYTHON) invert_velocity.py --regularization H1 --cells $(call cells,$*) --beta $(call beta,$*) \
+		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
+
+results_synthetic/moola/n%.npz: | invert_velocity.py
+	@mkdir -p $(@D)
+	$(PYTHON) invert_velocity.py --optimizer moola --inner-product H1 --maxiter 200 \
+		--cells $(call cells,$*) --beta $(call beta,$*) \
+		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
+
+taylor:
+	$(PYTHON) invert_velocity.py --taylor --maxiter 1 --output results_synthetic/taylor
+
+# --- C2V_brain 3D (invert_velocity_c2v.py) ---------------------------------------------------------
+c2v: $(C2V_STRIDE4_RUNS)
+
+results_c2v/stride4/beta%/slice.npz: | $(C2V_STRIDE4) invert_velocity_c2v.py
+	@mkdir -p $(@D)
+	pixi run mpirun -n $(NP) python invert_velocity_c2v.py --data $(C2V_STRIDE4) --beta $* \
+		--output $(@D) > $(@D).log 2>&1
+
+check-forward: | $(C2V_STRIDE4)
+	$(PYTHON) invert_velocity_c2v.py --data $(C2V_STRIDE4) --check-forward
+
+# Mesh and data in one VTKHDF file. Also: make data/C2V_brain/<stem>_stride2.vtkhdf (0.2 mm)
+$(C2V_DATA)/%_stride4.vtkhdf: $(C2V_DATA)/%.csv
+	$(PYTHON) make_c2v_mesh.py --csv $*.csv --stride 4
+$(C2V_DATA)/%_stride2.vtkhdf: $(C2V_DATA)/%.csv
+	$(PYTHON) make_c2v_mesh.py --csv $*.csv --stride 2
+
+# The clone needs git-lfs and is about 1.6 GB
+$(C2V_DATA)/$(C2V_STEM).csv:
+	test -d $(C2V_REPO) || git clone https://github.com/Vaezi92/C2V_brain $(C2V_REPO)
+	mkdir -p $(C2V_DATA)
+	cp $(C2V_REPO)/Synthetic_data/* $(C2V_DATA)/
+
+# --- Note --------------------------------------------------------------------------------------------
+figures: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(C2V_STRIDE4_RUNS)
+	$(PYTHON) make_figures.py
+
+note: figures
+	cd note && latexmk -pdf -interaction=nonstopmode -quiet note.tex && latexmk -c note.tex
+
+# --- Comparison with the original code (literature/) ------------------------------------------------
+validate: data/synthetic_1step.npz | $(BRAINTRANSPORT)
+	pixi run -e legacy python literature/validate_against_braintransport.py $(BRAINTRANSPORT) $<
+
+# The port in the paper's setup
+data/synthetic_1step.npz:
+	@mkdir -p $(@D)
+	$(PYTHON) invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 \
+		--maxiter 80 --output data/synthetic_1step --export $@
+
+check-tau: | $(BRAINTRANSPORT)
+	$(PYTHON) literature/check_original_tau.py $(BRAINTRANSPORT)
+
+pi-groups:
+	$(PYTHON) literature/pi_groups.py
+
+$(BRAINTRANSPORT):
+	git clone https://github.com/bzapf/braintransport $@ && git -C $@ checkout 870c7ee
+
+clean:
+	cd note && latexmk -c note.tex

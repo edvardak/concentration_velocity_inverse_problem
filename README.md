@@ -22,15 +22,17 @@ and results.
 | `invert_velocity_c2v.py` | The same inversion on the 3D C2V_brain data |
 | `make_c2v_mesh.py` | C2V voxel data (CSV) → hexahedral mesh + data in one VTKHDF file |
 | `make_figures.py` | Figures and tables of `note/note.tex` from the runs |
+| `Makefile` | All runs, figures and the note; `make` lists the targets |
 
-`archive/` holds one-off checks. Their results are in the note, and you do not need them to run
-the inversion:
+`literature/` holds the comparison with previous work: the paper, and one-off checks of the
+original code. Their results are in the note, and you do not need them to run the inversion:
 
 | file | what it does |
 |---|---|
-| `archive/validate_against_braintransport.py` | Runs the original code on the synthetic case and compares (legacy FEniCS) |
-| `archive/check_original_tau.py` | Shows the τ (time interval) bug and the D units in the original code |
-| `archive/pi_groups.py` | Péclet and Fourier numbers for the paper's data and for C2V (ufl-units) |
+| `literature/og_paper.pdf` | Vinje et al. (2023), the paper this code ports |
+| `literature/validate_against_braintransport.py` | Runs the original code on the synthetic case and compares (legacy FEniCS) |
+| `literature/check_original_tau.py` | Shows the τ (time interval) bug and the D units in the original code |
+| `literature/pi_groups.py` | Péclet and Fourier numbers for the paper's data and for C2V (ufl-units) |
 
 The scripts are single files without classes. The comments map each section to the equations in
 the paper. Run all of them from the repository root.
@@ -41,9 +43,9 @@ DOLFINx is not on PyPI, so the environment is managed with [pixi](https://pixi.s
 conda-forge for the compiled stack and uv for the PyPI packages.
 
     pixi install                      # DOLFINx 0.11, dolfinx-adjoint 0.4, io4dolfinx, scifem, ...
-    pixi install -e legacy            # only for archive/validate_against_braintransport.py (FEniCS 2019)
+    pixi install -e legacy            # only for literature/validate_against_braintransport.py (FEniCS 2019)
 
-C2V data (git LFS, about 1.6 GB), and the meshes:
+C2V data (git LFS, about 1.6 GB), and the meshes (`make c2v` does the first three steps itself):
 
     git clone https://github.com/Vaezi92/C2V_brain ../C2V_brain      # needs git-lfs; checked at f49169e
     mkdir -p data/C2V_brain && cp ../C2V_brain/Synthetic_data/* data/C2V_brain/
@@ -52,6 +54,18 @@ C2V data (git LFS, about 1.6 GB), and the meshes:
     pixi run python make_c2v_mesh.py               # 0.1 mm (the data's resolution), 474k cells
 
 ## Run
+
+The `Makefile` holds every run in the note. A run is made only when its result file is missing, so
+`make note` on a fresh clone repeats all of them (hours), and on this machine only rebuilds the note.
+
+    make                     # list the targets
+    make -j 6 c2v            # the C2V beta sweep at 0.4 mm, six runs at once (about an hour)
+    make -j 8 synthetic      # the synthetic runs
+    make note                # figures, tables and note/note.pdf
+    make taylor              # gradient check (seconds)
+    make validate            # compare with the original code (clones braintransport to ../)
+
+Single runs by hand:
 
     # Synthetic (about 5 min on 48 x 48). Writes <output>.png and <output>_{phi,c}.bp (ParaView)
     pixi run python invert_velocity.py --cells 48 --beta 1e-2 --output results_synthetic/run
