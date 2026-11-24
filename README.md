@@ -77,7 +77,7 @@ Single runs by hand:
     # C2V at 0.4 mm (MPI is optional; results do not depend on the number of ranks)
     pixi run mpirun -n 2 python src/invert_velocity_c2v.py \
         --data data/C2V_brain/Realistic_permeableTwoSource_noVent_structured_stride4.vtkhdf \
-        --beta 10 --output results/c2v/stride4/beta1e1
+        --beta 10 --output results/c2v/clean/stride4/beta1e1
     pixi run python src/invert_velocity_c2v.py --data <...> --check-forward   # φ = 0 vs. the reference velocity
 
 To view the `.bp` files in ParaView, open the `.bp` folder and choose the ADIOS2VTXReader.

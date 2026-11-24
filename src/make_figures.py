@@ -9,9 +9,9 @@ Synthetic, the paper's full H1 norm (results/synthetic/full_H1):
 Synthetic, moola with the H1 Riesz map, 200 iterations (results/synthetic/moola):
     pixi run python src/invert_velocity.py --optimizer moola --inner-product H1 --cells N --maxiter 200 \
         --output results/synthetic/moola/nN_beta1e-2 --export results/synthetic/moola/nN_beta1e-2.npz
-C2V_brain at 0.4 mm (results/c2v/stride4):
+C2V_brain at 0.4 mm, clean data (results/c2v/clean/stride4):
     pixi run mpirun -n 2 python src/invert_velocity_c2v.py --data data/C2V_brain/<...>_stride4.vtkhdf --beta B \
-        --output results/c2v/stride4/betaB
+        --output results/c2v/clean/stride4/betaB
 
 Run:  pixi run python src/make_figures.py
 """
@@ -138,7 +138,7 @@ plt.close(fig)
 # ---------------------------------------------------------------------------------------------
 # C2V_brain at 0.4 mm: beta sweep
 # ---------------------------------------------------------------------------------------------
-folder = pathlib.Path("results/c2v/stride4")
+folder = pathlib.Path("results/c2v/clean/stride4")
 c2v_betas = ["1e-3", "1e-2", "1e-1", "1e0", "3e0", "1e1"]
 c2v = {b: np.load(folder / f"beta{b}" / "slice.npz") for b in c2v_betas}
 lines = [r"\begin{tabular}{lrrrrr}", r"\toprule",

@@ -12,9 +12,17 @@ C2V_REPO ?= ../C2V_brain
 # github.com/bzapf/braintransport, checked at 870c7ee
 BRAINTRANSPORT ?= ../braintransport
 
+# C2V data (C2V_brain/Synthetic_data): clean, 10 % Gaussian noise, 1 % outliers. The noisy data are
+# used as they are, without denoising, as the comparison asks.
 C2V_DATA = data/C2V_brain
 C2V_STEM = Realistic_permeableTwoSource_noVent_structured
-C2V_STRIDE4 = $(C2V_DATA)/$(C2V_STEM)_stride4.vtkhdf
+CSV_clean = $(C2V_DATA)/$(C2V_STEM).csv
+CSV_gaussian = $(C2V_DATA)/$(C2V_STEM)_Gaussian_Noisy10_seed42.csv
+CSV_outlier = $(C2V_DATA)/$(C2V_STEM)_outlier_Noisy1_seed42.csv
+# 0.4 mm meshes (with the data)
+MESH_clean = $(CSV_clean:.csv=_stride4.vtkhdf)
+MESH_gaussian = $(CSV_gaussian:.csv=_stride4.vtkhdf)
+MESH_outlier = $(CSV_outlier:.csv=_stride4.vtkhdf)
 
 # The runs in note/note.pdf (src/make_figures.py reads them)
 GRIDS = 24 48 96
@@ -22,28 +30,31 @@ BETAS = 1e-3 1e-2 1e-1
 BETA_GRID = $(foreach n,$(GRIDS),$(foreach b,$(BETAS),results/synthetic/beta_grid/n$(n)_beta$(b).npz))
 FULL_H1 = $(foreach b,1e-4 1e-3 1e-2,results/synthetic/full_H1/n48_beta$(b).npz)
 MOOLA = $(foreach n,$(GRIDS),results/synthetic/moola/n$(n)_beta1e-2.npz)
-C2V_STRIDE4_RUNS = $(foreach b,1e-3 1e-2 1e-1 1e0 3e0 1e1,results/c2v/stride4/beta$(b)/slice.npz)
+C2V_BETAS = 1e-3 1e-2 1e-1 1e0 3e0 1e1
+c2v_runs = $(foreach b,$(C2V_BETAS),results/c2v/$(1)/stride4/beta$(b)/slice.npz)
 
 # n48_beta1e-2 -> 48 and 1e-2
 cells = $(word 1,$(subst _beta, ,$(1)))
 beta = $(word 2,$(subst _beta, ,$(1)))
 
-.PHONY: help install synthetic c2v figures note taylor check-forward validate check-tau pi-groups lint clean
+.PHONY: help install synthetic c2v c2v-noisy figures note taylor check-forward validate check-tau pi-groups lint clean
 
 help:
 	@echo "make install        pixi environment"
 	@echo "make synthetic      synthetic 2D runs of the note (results/synthetic/)"
-	@echo "make c2v            C2V beta sweep at 0.4 mm (results/c2v/stride4/); NP=<ranks> per run"
+	@echo "make c2v            C2V beta sweep at 0.4 mm, clean data (results/c2v/clean/); NP=<ranks> per run"
+	@echo "make c2v-noisy      the same on the two noisy variants (results/c2v/{gaussian,outlier}/)"
 	@echo "make figures        tables and figures of the note, from the runs"
 	@echo "make note           note/note.pdf (makes the runs and figures first if missing)"
 	@echo "make taylor         Taylor test of the gradient (synthetic, quick)"
-	@echo "make check-forward  C2V: misfit with phi = 0 and with the reference velocity"
+	@echo "make check-forward  C2V: misfit with phi = 0 and with the reference velocity; VARIANT=gaussian|outlier"
 	@echo "make validate       compare with the original braintransport code (literature/)"
 	@echo "make check-tau      the tau and D-units findings in the original code (literature/)"
 	@echo "make pi-groups      Peclet and Fourier numbers (literature/)"
 	@echo "make lint           ruff check and format check (settings in ruff.toml)"
 	@echo "make clean          LaTeX auxiliary files"
 	@echo "Example: make -j 6 c2v   (six C2V runs at once, about an hour)"
+	@echo "         make -j 12 c2v-noisy   (twelve runs at once)"
 
 install:
 	pixi install
@@ -71,30 +82,42 @@ taylor:
 	$(PYTHON) src/invert_velocity.py --taylor --maxiter 1 --output results/synthetic/taylor
 
 # --- C2V_brain 3D (src/invert_velocity_c2v.py) -----------------------------------------------------
-c2v: $(C2V_STRIDE4_RUNS)
+c2v: $(call c2v_runs,clean)
+c2v-noisy: $(call c2v_runs,gaussian) $(call c2v_runs,outlier)
 
-results/c2v/stride4/beta%/slice.npz: | $(C2V_STRIDE4) src/invert_velocity_c2v.py
-	@mkdir -p $(@D)
-	pixi run mpirun -n $(NP) python src/invert_velocity_c2v.py --data $(C2V_STRIDE4) --beta $* \
-		--output $(@D) > $(@D).log 2>&1
+# One run: results/c2v/<variant>/stride4/beta<B>/, log in .../beta<B>.log. $(1) is the mesh.
+c2v_run = mkdir -p $(@D) && pixi run mpirun -n $(NP) python src/invert_velocity_c2v.py --data $(1) --beta $* \
+	--output $(@D) > $(@D).log 2>&1
 
-check-forward: | $(C2V_STRIDE4)
-	$(PYTHON) src/invert_velocity_c2v.py --data $(C2V_STRIDE4) --check-forward
+results/c2v/clean/stride4/beta%/slice.npz: | $(MESH_clean) src/invert_velocity_c2v.py
+	$(call c2v_run,$(MESH_clean))
+results/c2v/gaussian/stride4/beta%/slice.npz: | $(MESH_gaussian) src/invert_velocity_c2v.py
+	$(call c2v_run,$(MESH_gaussian))
+results/c2v/outlier/stride4/beta%/slice.npz: | $(MESH_outlier) src/invert_velocity_c2v.py
+	$(call c2v_run,$(MESH_outlier))
+
+VARIANT ?= clean
+check-forward: | $(MESH_$(VARIANT))
+	$(PYTHON) src/invert_velocity_c2v.py --data $(MESH_$(VARIANT)) --check-forward
 
 # Mesh and data in one VTKHDF file. Also: make data/C2V_brain/<stem>_stride2.vtkhdf (0.2 mm)
+# SECONDARY: keep the meshes (make deletes files it builds only on the way to a target).
+.SECONDARY: $(MESH_clean) $(MESH_gaussian) $(MESH_outlier)
 $(C2V_DATA)/%_stride4.vtkhdf: $(C2V_DATA)/%.csv
 	$(PYTHON) src/make_c2v_mesh.py --csv $*.csv --stride 4
 $(C2V_DATA)/%_stride2.vtkhdf: $(C2V_DATA)/%.csv
 	$(PYTHON) src/make_c2v_mesh.py --csv $*.csv --stride 2
 
-# The clone needs git-lfs and is about 1.6 GB
-$(C2V_DATA)/$(C2V_STEM).csv:
+# The clone needs git-lfs and is about 1.6 GB. It holds all three variants.
+$(CSV_clean):
 	test -d $(C2V_REPO) || git clone https://github.com/Vaezi92/C2V_brain $(C2V_REPO)
 	mkdir -p $(C2V_DATA)
 	cp $(C2V_REPO)/Synthetic_data/* $(C2V_DATA)/
+$(CSV_gaussian) $(CSV_outlier): | $(CSV_clean)
+	test -f $@
 
 # --- Note --------------------------------------------------------------------------------------------
-figures: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(C2V_STRIDE4_RUNS)
+figures: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(call c2v_runs,clean)
 	$(PYTHON) src/make_figures.py
 
 note: figures
