@@ -28,7 +28,7 @@ C2V_STRIDE4_RUNS = $(foreach b,1e-3 1e-2 1e-1 1e0 3e0 1e1,results/c2v/stride4/be
 cells = $(word 1,$(subst _beta, ,$(1)))
 beta = $(word 2,$(subst _beta, ,$(1)))
 
-.PHONY: help install synthetic c2v figures note taylor check-forward validate check-tau pi-groups clean
+.PHONY: help install synthetic c2v figures note taylor check-forward validate check-tau pi-groups lint clean
 
 help:
 	@echo "make install        pixi environment"
@@ -41,6 +41,7 @@ help:
 	@echo "make validate       compare with the original braintransport code (literature/)"
 	@echo "make check-tau      the tau and D-units findings in the original code (literature/)"
 	@echo "make pi-groups      Peclet and Fourier numbers (literature/)"
+	@echo "make lint           ruff check and format check (settings in ruff.toml)"
 	@echo "make clean          LaTeX auxiliary files"
 	@echo "Example: make -j 6 c2v   (six C2V runs at once, about an hour)"
 
@@ -100,14 +101,14 @@ note: figures
 	cd note && latexmk -pdf -interaction=nonstopmode -quiet note.tex && latexmk -c note.tex
 
 # --- Comparison with the original code (literature/) ------------------------------------------------
-validate: data/synthetic_1step.npz | $(BRAINTRANSPORT)
+validate: results/validation/synthetic_1step.npz | $(BRAINTRANSPORT)
 	pixi run -e legacy python literature/validate_against_braintransport.py $(BRAINTRANSPORT) $<
 
 # The port in the paper's setup
-data/synthetic_1step.npz:
+results/validation/synthetic_1step.npz:
 	@mkdir -p $(@D)
 	$(PYTHON) src/invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 \
-		--maxiter 80 --output data/synthetic_1step --export $@
+		--maxiter 80 --output results/validation/synthetic_1step --export $@
 
 check-tau: | $(BRAINTRANSPORT)
 	$(PYTHON) literature/check_original_tau.py $(BRAINTRANSPORT)
@@ -117,6 +118,10 @@ pi-groups:
 
 $(BRAINTRANSPORT):
 	git clone https://github.com/bzapf/braintransport $@ && git -C $@ checkout 870c7ee
+
+lint:
+	uvx ruff check .
+	uvx ruff format --check .
 
 clean:
 	cd note && latexmk -c note.tex

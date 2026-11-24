@@ -28,7 +28,6 @@ import warnings
 import basix.ufl
 import sympy.physics.units as syu
 import ufl
-
 import ufl_units
 from ufl_units import Quantity
 

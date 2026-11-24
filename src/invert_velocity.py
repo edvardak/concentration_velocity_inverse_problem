@@ -23,6 +23,7 @@ Run:  pixi run python src/invert_velocity.py [--cells 48] [--beta 1e-2] [--taylo
 """
 
 import argparse
+import pathlib
 import time
 
 from mpi4py import MPI
@@ -30,14 +31,13 @@ from petsc4py import PETSc
 
 import basix.ufl
 import dolfinx
+import dolfinx_adjoint
 import matplotlib.pyplot as plt
 import numpy as np
 import pyadjoint
 import scifem
 import scipy.optimize
 import ufl
-
-import dolfinx_adjoint
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--n-steps", type=int, default=16, help="backward Euler steps over (t1, t2]; the paper used 1")
@@ -55,8 +55,8 @@ parser.add_argument("--inner-product", choices=["L2", "H1"], default="H1", help=
 parser.add_argument("--cells", type=int, default=48, help="mesh cells per side")
 parser.add_argument("--cells-data", type=int, default=192, help="mesh cells per side for the synthetic data")
 parser.add_argument("--taylor", action="store_true", help="run a Taylor test of the gradient first")
-parser.add_argument("--output", default="velocity_inversion", help="prefix of the .png and the ParaView .bp files")
-parser.add_argument("--export", type=str, help="write data, results and metrics to this .npz (literature/validate_against_braintransport.py, make_figures.py)")
+parser.add_argument("--output", default="results/synthetic/run", help="prefix of the .png and the ParaView .bp files")
+parser.add_argument("--export", type=str, help="write data, results and metrics to this .npz (make_figures.py)")
 parser.add_argument("--no-lu-reuse", action="store_true", help="refactorize at every time step (for checking)")
 args = parser.parse_args()
 
@@ -86,7 +86,9 @@ def setup(cells):
     tdim = mesh.topology.dim
     num_cells = mesh.topology.index_map(tdim).size_local + mesh.topology.index_map(tdim).num_ghosts
     midpoints = dolfinx.mesh.compute_midpoints(mesh, tdim, np.arange(num_cells, dtype=np.int32))
-    in_cortex = np.minimum.reduce([midpoints[:, 0], L - midpoints[:, 0], midpoints[:, 1], L - midpoints[:, 1]]) < cortex_width
+    in_cortex = (
+        np.minimum.reduce([midpoints[:, 0], L - midpoints[:, 0], midpoints[:, 1], L - midpoints[:, 1]]) < cortex_width
+    )
     regions = dolfinx.mesh.meshtags(mesh, tdim, np.arange(num_cells, dtype=np.int32), np.where(in_cortex, 1, 2))
     D = dolfinx_adjoint.Function(scifem.create_space_of_simple_functions(mesh, regions, list(MD)), name="D")
     D.x.array[:] = [D_gad / D_H2O * MD[tag] * 3600.0 for tag in MD]  # ~0.41 and ~0.39 mm^2/h
@@ -126,6 +128,7 @@ def simulate(phi, c_start, c_end, n_steps, D=D, boundary_dofs=boundary_dofs):
     u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
     F = ((u - c_prev) / dt * v + ufl.inner(D * ufl.grad(u), ufl.grad(v)) + ufl.div(u * phi) * v) * ufl.dx
     a, rhs = ufl.system(F)
+
     # dolfinx-adjoint 0.4.1 copies a bc's value when the bc is created, so assigning new values to
     # a Function used as the bc value never reaches the solve. Hence a new bc for every step.
     def boundary_data(n):  # c = c_mri(t_n) on dOmega, linear in time between the scans (eq. 2)
@@ -274,6 +277,7 @@ m_opt = dolfinx_adjoint.Function(M, name="m_opt")
 log(f"J(phi=0) = {float(J):.4e}  (misfit {float(misfit):.4e})")
 t_start = time.perf_counter()
 
+
 def owned(f):
     """The dof values this rank owns (the rest of f.x.array are ghosts)."""
     return f.x.array[: f.function_space.dofmap.index_map.size_local * f.function_space.dofmap.index_map_bs]
@@ -342,7 +346,8 @@ with pyadjoint.stop_annotating():
     misfit_relative = l2(c_opt - c_mri2) / l2(c_mri2)
     velocity_error = l2(phi_opt - phi_true) / l2(phi_true)
     log(f"misfit ||c - c_mri2|| / ||c_mri2||        = {misfit_relative:.3e}")
-    log(f"noise  ||c_true - c_mri2|| / ||c_mri2||   = {l2(c_true - c_mri2) / l2(c_mri2):.3e}  (discrepancy principle: misfit ~ this)")
+    noise_level = l2(c_true - c_mri2) / l2(c_mri2)
+    log(f"noise  ||c_true - c_mri2|| / ||c_mri2||   = {noise_level:.3e}  (discrepancy principle: misfit ~ this)")
     log(f"velocity error ||phi - phi_true|| / ||phi_true|| = {velocity_error:.3f}")
     speed_true, speed_opt = mean_speed(phi_true), mean_speed(phi_opt)  # collective: on all ranks
     log(
@@ -367,9 +372,12 @@ with pyadjoint.stop_annotating():
         (DG_scalar, c_opt, "c_opt", 1.0),
     ]:
         g = dolfinx.fem.Function(space, name=name)
-        g.interpolate(f if isinstance(f, dolfinx.fem.Function) else dolfinx.fem.Expression(f, space.element.interpolation_points))
+        g.interpolate(
+            f if isinstance(f, dolfinx.fem.Function) else dolfinx.fem.Expression(f, space.element.interpolation_points)
+        )
         g.x.array[:] *= scale
         fields.append(g)
+    pathlib.Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     for path, group in [(f"{args.output}_phi.bp", fields[:3]), (f"{args.output}_c.bp", fields[3:])]:
         with dolfinx.io.VTXWriter(comm, path, group, engine="BP4") as vtx:
             vtx.write(0.0)

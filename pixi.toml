@@ -16,9 +16,6 @@ pandas = "*"
 io4dolfinx = "1.5.*"
 scifem = "0.27.*"
 
-[tasks]
-invert = "python src/invert_velocity.py"
-
 # One thread per process: parallelism comes from MPI. With threaded BLAS/OpenMP, several runs or
 # ranks on one machine oversubscribe the cores (here 10x slower).
 [activation.env]

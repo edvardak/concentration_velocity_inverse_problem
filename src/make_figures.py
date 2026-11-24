@@ -25,6 +25,7 @@ import numpy as np
 
 out = pathlib.Path("note")
 mm_per_h_to_um_per_min = 1000.0 / 60.0
+no_date = {"CreationDate": None}  # the same figure gives the same file (no git diff)
 
 
 def power(b):
@@ -77,13 +78,16 @@ lines += [
 full = {b: np.load(f"results/synthetic/full_H1/n48_beta{b}.npz") for b in ["1e-4", "1e-3", "1e-2"]}
 lines = [r"\begin{tabular}{llrrrr}", r"\toprule",
          r"regularization & $\beta$ & error & speed & misfit & its \\", r"\midrule"]  # fmt: skip
-for b, r in full.items():
-    lines.append(rf"$\|\varphi\|^2_{{H^1}}$ (paper) & ${power(b)}$ & {float(r['velocity_error']):.2f} & "
-                 f"{float(r['mean_speed_opt']) * mm_per_h_to_um_per_min:.2f} & {float(r['misfit_relative']):.4f} & {its(r)} \\\\")  # fmt: skip
-for b in betas:
-    r = runs[48, b]
-    lines.append(rf"$|\varphi|^2_{{H^1}}$ & ${power(b)}$ & {float(r['velocity_error']):.2f} & "
-                 f"{float(r['mean_speed_opt']) * mm_per_h_to_um_per_min:.2f} & {float(r['misfit_relative']):.4f} & {its(r)} \\\\")  # fmt: skip
+
+
+def norm_row(regularization, b, r):
+    speed = float(r["mean_speed_opt"]) * mm_per_h_to_um_per_min
+    return (f"{regularization} & ${power(b)}$ & {float(r['velocity_error']):.2f} & {speed:.2f} & "
+            f"{float(r['misfit_relative']):.4f} & {its(r)} \\\\")  # fmt: skip
+
+
+lines += [norm_row(r"$\|\varphi\|^2_{H^1}$ (paper)", b, r) for b, r in full.items()]
+lines += [norm_row(r"$|\varphi|^2_{H^1}$", b, runs[48, b]) for b in betas]
 lines += [r"\bottomrule", r"\end{tabular}"]
 (out / "synthetic_norm_table.tex").write_text("\n".join(lines) + "\n")
 
@@ -128,7 +132,7 @@ for i, b in enumerate(betas):
         r = runs[n, b]
         draw(axes[i, j + 1], r["xq"], r["phi_opt"], f"{n} x {n}, error {float(r['velocity_error']):.2f}")
 fig.colorbar(tc, ax=axes, shrink=0.6, label="|phi| (um/min)", ticks=np.arange(0, vmax + 0.01, 1.0))
-fig.savefig(out / "synthetic_beta_grid.pdf")
+fig.savefig(out / "synthetic_beta_grid.pdf", metadata=no_date)
 plt.close(fig)
 
 # ---------------------------------------------------------------------------------------------
@@ -162,7 +166,10 @@ def image(r, values):
 panels = [(image(first, first["c_t1"]), f"c_obs(t1), max {first['c_t1'].max():.0f}", None),
           (image(first, first["c_t2"]), f"c_obs(t2), max {first['c_t2'].max():.0f}", None),
           (image(first, first["speed_true"]), "|phi_true|", "speed")]  # fmt: skip
-panels += [(image(r, r["speed_opt"]), f"beta = {b}, error {float(r['whole_brain_error']):.2f}", "speed") for b, r in c2v.items()]
+panels += [
+    (image(r, r["speed_opt"]), f"beta = {b}, error {float(r['whole_brain_error']):.2f}", "speed")
+    for b, r in c2v.items()
+]
 speed_norm = matplotlib.colors.LogNorm(vmin=0.05, vmax=50)  # um/s
 fig, axes = plt.subplots(3, 3, figsize=(11, 5.6), constrained_layout=True)
 for ax, (picture, title, kind) in zip(axes.flat, panels):
@@ -174,6 +181,6 @@ for ax, (picture, title, kind) in zip(axes.flat, panels):
     ax.set_xticks([])
     ax.set_yticks([])
 fig.colorbar(im_speed, ax=axes, shrink=0.6, label="|phi| (um/s)")
-fig.savefig(out / "c2v_stride4_slices.pdf")
+fig.savefig(out / "c2v_stride4_slices.pdf", metadata=no_date)
 plt.close(fig)
 print(f"wrote figures and tables to {out}/")

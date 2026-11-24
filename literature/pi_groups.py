@@ -26,7 +26,6 @@ import numpy as np
 import sympy
 import sympy.physics.units as syu
 import ufl
-
 import ufl_units
 from ufl_units import InconsistentDimensions, Quantity
 
@@ -87,7 +86,7 @@ def pi_groups(L, h, U, D, t_ref, dt, label):
         for group in exponents:
             expression = sympy.Mul(*[qq.symbol**e for qq, e in zip(quantities, group) if e != 0])
             value = np.prod([float(qq.factor) ** float(e) for qq, e in zip(quantities, group)])
-            print(f"  {scale:>14}: {str(expression):>16} = {value:10.4g}")
+            print(f"  {scale:>14}: {expression!s:>16} = {value:10.4g}")
 
 
 mm, um, minute, hour, second = syu.millimeter, syu.micrometer, syu.minute, syu.hour, syu.second
@@ -113,6 +112,8 @@ regularization = beta * (ufl.inner(phi, phi) + ufl.inner(ufl.grad(phi), ufl.grad
 print("\n=== H1 regularization of eq. (3): beta (||phi||^2 + ||grad phi||^2)")
 try:
     mapping = {mesh: L, phi: U * phi}
-    ufl_units.get_dimension(regularization, ufl_units.collect_quantities(regularization, mapping=mapping), mapping=mapping)
+    ufl_units.get_dimension(
+        regularization, ufl_units.collect_quantities(regularization, mapping=mapping), mapping=mapping
+    )
 except InconsistentDimensions as error:
     print(f"  rejected: {error}")

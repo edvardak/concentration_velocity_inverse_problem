@@ -38,6 +38,7 @@ from petsc4py import PETSc
 
 import basix.ufl
 import dolfinx
+import dolfinx_adjoint
 import io4dolfinx
 import matplotlib.pyplot as plt
 import numpy as np
@@ -45,8 +46,6 @@ import pyadjoint
 import scifem
 import scipy.optimize
 import ufl
-
-import dolfinx_adjoint
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument(
@@ -60,7 +59,7 @@ parser.add_argument("--n-steps", type=int, default=16, help="backward Euler step
 parser.add_argument("--velocity-space", choices=["BDM", "CG"], default="BDM",
                     help="BDM: H(div), divergence-free; CG: vector P1, as in the paper")  # fmt: skip
 parser.add_argument("--beta", type=float, default=10.0,
-                    help="regularization weight; choose it so the misfit reaches the model error (10 on the 0.4 mm mesh)")
+                    help="regularization weight; aim the misfit at the model error (10 at 0.4 mm)")  # fmt: skip
 parser.add_argument("--regularization", choices=["H1-seminorm", "H1"], default="H1-seminorm",
                     help="H1-seminorm: ||grad phi||^2; H1: ||phi||^2 + ||grad phi||^2, as in the paper")  # fmt: skip
 parser.add_argument("--maxiter", type=int, default=1000, help="L-BFGS iterations at most (paper: 80)")
@@ -141,6 +140,7 @@ def simulate(phi, n_steps):
     u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
     F = ((u - c_prev) / dt * v + ufl.inner(D * ufl.grad(u), ufl.grad(v)) + ufl.div(u * phi) * v) * ufl.dx
     a, rhs = ufl.system(F)
+
     # dolfinx-adjoint 0.4.1 copies a bc's value when the bc is created, so assigning new values to
     # a Function used as the bc value never reaches the solve. Hence a new bc for every step.
     def boundary_data(n):  # c = c_obs(t_n) on dOmega, linear in time between snapshots (eq. 2)
@@ -302,6 +302,7 @@ t_opt = time.perf_counter() - t_start
 # ---------------------------------------------------------------------------------------------
 with pyadjoint.stop_annotating():
     log(f"\n{args.optimizer} L-BFGS: {n_iterations} iterations, {t_opt:.1f} s")
+
     def relative_misfit():  # of the c(t2) from the last tape replay
         return norm(owned(c.block_variable.saved_output) - owned(c_obs[args.t2])) / norm(owned(c_obs[args.t2]))
 
@@ -394,7 +395,6 @@ with pyadjoint.stop_annotating():
     _, phi_opt_points = gather(phi_opt_Q1)
 
 if comm.rank == 0:
-
     # A mid-height slice through the voxel grid
     spacing = np.diff(np.unique(np.round(points[:, 0], 6))).min()
     voxel = np.rint((points - points.min(axis=0)) / spacing).astype(int)

@@ -1,0 +1,15 @@
+# `make lint`. Lines up to 120: the forms follow the paper's equations and read better unwrapped.
+line-length = 120
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "RUF"]
+# B905: zip(..., strict=) is noise where the lengths are fixed. RUF005: flags numpy array + tuple
+# (broadcasting) as tuple concatenation, and its fix changes the result.
+ignore = ["B905", "RUF005"]
+
+[lint.isort]
+# As in DOLFINx: mpi4py and petsc4py in their own block after the standard library
+section-order = ["future", "standard-library", "mpi", "third-party", "first-party", "local-folder"]
+
+[lint.isort.sections]
+mpi = ["mpi4py", "petsc4py"]

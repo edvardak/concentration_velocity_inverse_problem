@@ -64,6 +64,7 @@ The `Makefile` holds every run in the note. A run is made only when its result f
     make note                # figures, tables and note/note.pdf
     make taylor              # gradient check (seconds)
     make validate            # compare with the original code (clones braintransport to ../)
+    make lint                # ruff check and format check (settings in ruff.toml)
 
 Single runs by hand:
 
