@@ -37,11 +37,20 @@ C2V_brain synthetic data (github.com/Vaezi92/C2V_brain) for a head-to-head compa
 ## State (see note/note.pdf, "Next steps")
 
 - Done: synthetic 2D study, validation against the original code, C2V clean beta sweep at 0.4 mm.
-- Set up, not yet run: C2V noisy variants (`make -j 12 c2v-noisy`). The comparison uses the noisy
-  data without denoising.
-- Open: mesh-independent optimizer (regularization's own inner product as Riesz map), C2V at 0.2 mm
-  and 0.1 mm (0.1 mm needs eX3 and an iterative solver for the projection), agreed error measures,
-  using more than two snapshots.
+- C2V noisy variants at 0.4 mm (2026-11-25), used without denoising as the comparison asks. Only 4 of
+  the 12 `c2v-noisy` runs were made: gaussian beta 1e1, 3e1 (3e1 is not in C2V_BETAS) and outlier
+  beta 1e1, 1e2 (1e2 not in C2V_BETAS). Not yet in the note.
+  - Gaussian 10 %: target misfit 0.092 (clean 0.078). beta = 10 hits it; error 0.96, cos 0.61, speed
+    1.62 um/s: the same as clean. beta = 30 over-smooths (misfit 0.112, cos 0.59).
+  - Outliers 1 %: target misfit 0.68, nearly that of phi = 0 (0.69); the L2 misfit cannot see the
+    signal. beta = 10: error 1.30, cos 0.09, speed 3.97 (fits the outliers); beta = 100: error 1.02,
+    cos 0.15. Needs a robust misfit (Huber or L1) for this variant.
+- Data: the C2V_brain repository is the data Mohammad (MR-AIV) sent for the comparison (checked: GitHub
+  HEAD is still f49169e). He offered a meeting; open questions for it: error measures, how many
+  snapshots each method may use, output format, the snapshots' time unit.
+- Open: noisy results into the note; robust misfit; mesh-independent optimizer (regularization's own
+  inner product as Riesz map); C2V at 0.2 mm and 0.1 mm (0.1 mm needs eX3 and an iterative solver for
+  the projection); using more than two snapshots.
 
 ## eX3
 
