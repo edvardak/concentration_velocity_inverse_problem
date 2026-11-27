@@ -30,12 +30,18 @@ BETAS = 1e-3 1e-2 1e-1
 BETA_GRID = $(foreach n,$(GRIDS),$(foreach b,$(BETAS),results/synthetic/beta_grid/n$(n)_beta$(b).npz))
 FULL_H1 = $(foreach b,1e-4 1e-3 1e-2,results/synthetic/full_H1/n48_beta$(b).npz)
 MOOLA = $(foreach n,$(GRIDS),results/synthetic/moola/n$(n)_beta1e-2.npz)
+CURL = $(foreach n,$(GRIDS),results/synthetic/curl/n$(n)_beta1e-2.npz)
+RIESZ_WEIGHTS = 1e0 1e2 1e4 1e6
+RIESZ = $(foreach n,24 96,$(foreach w,$(RIESZ_WEIGHTS),results/synthetic/riesz_weight/n$(n)_w$(w).npz))
 C2V_BETAS = 1e-3 1e-2 1e-1 1e0 3e0 1e1
 c2v_runs = $(foreach b,$(C2V_BETAS),results/c2v/$(1)/stride4/beta$(b)/slice.npz)
 
 # n48_beta1e-2 -> 48 and 1e-2
 cells = $(word 1,$(subst _beta, ,$(1)))
 beta = $(word 2,$(subst _beta, ,$(1)))
+# 24_w1e2 -> 24 and 1e2
+w_cells = $(word 1,$(subst _w, ,$(1)))
+weight = $(word 2,$(subst _w, ,$(1)))
 
 .PHONY: help install synthetic c2v c2v-noisy figures note taylor check-forward validate check-tau pi-groups lint clean
 
@@ -60,7 +66,7 @@ install:
 	pixi install
 
 # --- Synthetic 2D (src/invert_velocity.py) ---------------------------------------------------------
-synthetic: $(BETA_GRID) $(FULL_H1) $(MOOLA)
+synthetic: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(CURL) $(RIESZ)
 
 results/synthetic/beta_grid/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
@@ -76,6 +82,20 @@ results/synthetic/moola/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
 	$(PYTHON) src/invert_velocity.py --optimizer moola --inner-product H1 --maxiter 200 \
 		--cells $(call cells,$*) --beta $(call beta,$*) \
+		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
+
+# phi = curl psi (no projection), moola with the regularization's inner product as Riesz map
+results/synthetic/curl/n%.npz: | src/invert_velocity.py
+	@mkdir -p $(@D)
+	$(PYTHON) src/invert_velocity.py --velocity-space curl --optimizer moola --inner-product regularization \
+		--maxiter 200 --cells $(call cells,$*) --beta $(call beta,$*) \
+		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
+
+# The weight of the L2 term in that Riesz map: 40 iterations each
+results/synthetic/riesz_weight/n%.npz: | src/invert_velocity.py
+	@mkdir -p $(@D)
+	$(PYTHON) src/invert_velocity.py --velocity-space curl --optimizer moola --inner-product regularization \
+		--riesz-weight $(call weight,$*) --maxiter 40 --cells $(call w_cells,$*) --beta 1e-2 \
 		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
 
 taylor:
@@ -117,7 +137,7 @@ $(CSV_gaussian) $(CSV_outlier): | $(CSV_clean)
 	test -f $@
 
 # --- Note --------------------------------------------------------------------------------------------
-figures: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(call c2v_runs,clean)
+figures: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(CURL) $(RIESZ) $(call c2v_runs,clean)
 	$(PYTHON) src/make_figures.py
 
 note: figures

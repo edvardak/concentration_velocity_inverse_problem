@@ -32,11 +32,30 @@ C2V_brain synthetic data (github.com/Vaezi92/C2V_brain) for a head-to-head compa
 - `make_c2v_mesh.py`: `cell_origin + (i, j, k)` is numpy broadcasting; ruff's RUF005 "fix" breaks it.
 - beta depends on units and data scale. Choose it by the discrepancy principle: the misfit should
   reach the noise level (synthetic) or the misfit of the reference velocity (C2V; printed in each log
-  and by `make check-forward`). C2V clean, 0.4 mm: model error 0.078, beta ~ 10.
+  and by `make check-forward`). C2V clean, 0.4 mm: model error 0.078, beta ~ 10. Other rules (the
+  generalized discrepancy principle for clean C2V, Lepskii, L-curve, GCV, marginal likelihood) are
+  listed in the note's next steps as future work; the discrepancy principle stays the main rule.
+- moola Riesz maps: moola's own `RieszMap` refactorizes its matrix on every call, so
+  `--inner-product regularization` uses our own map with one LU. moola rescales its initial Hessian
+  after the first step, so only the ratio of the map's terms counts. The H1 seminorm is singular
+  (constant phi), so the map needs the L2 term w (phi, phi)/L^2 (`--riesz-weight`). The script refuses
+  `--inner-product regularization` with BDM: there the control is m, but the regularization acts on
+  phi = P m.
 
 ## State (see note/note.pdf, "Next steps")
 
 - Done: synthetic 2D study, validation against the original code, C2V clean beta sweep at 0.4 mm.
+- Mesh-independent optimizer in 2D (2026-11-26, in the note): `--velocity-space curl` (phi = curl psi,
+  psi in P2: the div-free part of BDM_1, no projection) with `--optimizer moola --inner-product
+  regularization` (the regularization's form pulled back to psi, plus w (phi, phi)/L^2; w = 1e2 is
+  best and the default). 56, 58, 51 iterations on 24, 48, 96 (scipy: 244, 450, 864); same J* and
+  error as BDM. Runs: `make synthetic` targets CURL (200 its) and RIESZ (w sweep, 40 its). In the
+  note's optimizer table this method is the column "curl, R" (easy to miss; a clearer label is
+  still to do). Next: the 3D version, A in NCE_1 -> phi in NCF_1 (RT_1), Riesz map solved with
+  hypre AMS (example: github.com/jpdean/maxwell, solver.py).
+  - Proposed, not yet approved: two control runs (~4 min each) to show if the gain comes from the
+    parametrization or from the Riesz map: BDM + seminorm map on m (needs the BDM refusal lifted),
+    and curl + moola's built-in H1 map on psi.
 - C2V noisy variants at 0.4 mm (2026-11-25), used without denoising as the comparison asks. Only 4 of
   the 12 `c2v-noisy` runs were made: gaussian beta 1e1, 3e1 (3e1 is not in C2V_BETAS) and outlier
   beta 1e1, 1e2 (1e2 not in C2V_BETAS). Not yet in the note.
@@ -48,9 +67,8 @@ C2V_brain synthetic data (github.com/Vaezi92/C2V_brain) for a head-to-head compa
 - Data: the C2V_brain repository is the data Mohammad (MR-AIV) sent for the comparison (checked: GitHub
   HEAD is still f49169e). He offered a meeting; open questions for it: error measures, how many
   snapshots each method may use, output format, the snapshots' time unit.
-- Open: noisy results into the note; robust misfit; mesh-independent optimizer (regularization's own
-  inner product as Riesz map); C2V at 0.2 mm and 0.1 mm (0.1 mm needs eX3 and an iterative solver for
-  the projection); using more than two snapshots.
+- Open: noisy results into the note; robust misfit; the curl form in 3D (above); C2V at 0.2 mm and
+  0.1 mm (0.1 mm needs eX3); using more than two snapshots.
 
 ## eX3
 

@@ -1,9 +1,11 @@
-\begin{tabular}{lrrrr}
+\begin{tabular}{lrrrrrr}
 \toprule
-grid & scipy: its to convergence & moola: its to 0.1\,\% & error scipy & error moola (200 its) \\
+ & \multicolumn{3}{c}{iterations} & \multicolumn{3}{c}{error} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7}
+grid & scipy & moola $H^1$ & curl, $R$ & scipy & moola $H^1$ & curl, $R$ \\
 \midrule
-$24\times24$ & 244 & 67 & 0.242 & 0.242 \\
-$48\times48$ & 450 & 96 & 0.195 & 0.193 \\
-$96\times96$ & 864 & 195 & 0.208 & 0.209 \\
+$24\times24$ & 244 & 67 & 56 & 0.242 & 0.242 & 0.242 \\
+$48\times48$ & 450 & 96 & 58 & 0.195 & 0.193 & 0.193 \\
+$96\times96$ & 864 & 195 & 51 & 0.208 & 0.209 & 0.208 \\
 \bottomrule
 \end{tabular}

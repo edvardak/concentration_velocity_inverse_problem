@@ -88,7 +88,9 @@ To view the `.bp` files in ParaView, open the `.bp` folder and choose the ADIOS2
   by the discrepancy principle: the relative misfit should reach the noise level (synthetic) or the
   misfit of the reference velocity (C2V). Both scripts print that target.
 - **The number of iterations grows with the mesh** (about ×2 per refinement with scipy's L-BFGS).
-  This is the main cost. `--optimizer moola --inner-product H1` is the candidate fix; see the note.
+  This is the main cost. In 2D, `--velocity-space curl --optimizer moola --inner-product regularization`
+  (velocity as the curl of a stream function, the regularization's inner product as Riesz map) keeps the
+  count flat; see the note. The 3D version is not done yet.
 - **One thread per process.** pixi sets `OMP_NUM_THREADS=1`. With threaded BLAS, several runs on
   one machine were 10× slower.
 - **dolfinx-adjoint 0.4.1** copies a Dirichlet value when the boundary condition is created. The

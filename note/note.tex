@@ -29,6 +29,16 @@ Two changes from the paper, both selectable by flags:
         $\nabla\cdot\mathrm{BDM}_1 \subset \mathrm{DG}_0$, $\nabla\cdot\varphi = 0$ in every cell
         ($\|\nabla\cdot\varphi\| \approx 10^{-14}$). The projection matrix is constant: one LU factorization
         serves the whole optimization. The paper: vector $P_1$, not divergence-free.
+
+        \emph{Without the projection} (\texttt{--velocity-space curl}, 2D only so far): the discrete de~Rham
+        complex $P_2 \xrightarrow{\operatorname{curl}} \mathrm{BDM}_1 \xrightarrow{\nabla\cdot} \mathrm{DG}_0$
+        is exact on the square, so the divergence-free fields of $\mathrm{BDM}_1$ are exactly
+        $\varphi = \operatorname{curl}\psi = (\partial_y\psi, -\partial_x\psi)$ with a stream function
+        $\psi \in P_2$. The control is $\psi$; $\varphi$ is a UFL expression of it, with no solve. It is the same
+        velocity space as with the projection, so the same minimizer. $\psi + \text{const}$ gives the same
+        $\varphi$; $J$ and its gradient do not see that direction. In 3D the same complex on hexahedra is
+        $Q_1 \to \mathrm{NCE}_1 \to \mathrm{NCF}_1\,(=\mathrm{RT}_1) \to \mathrm{DG}_0$, with a vector
+        potential in $\mathrm{NCE}_1$.
   \item \textbf{Regularization by the $H^1$ seminorm}
         $R(\varphi) = |\varphi|^2_{H^1} = \sum_K \|\nabla\varphi\|^2_{L^2(K)} + \sum_F \tfrac{10}{h_F}\|[\![\varphi]\!]\|^2_{L^2(F)}$
         (broken gradient plus a jump penalty, since $\mathrm{BDM}_1$ is only normal-continuous). The paper uses
@@ -37,6 +47,8 @@ Two changes from the paper, both selectable by flags:
 \end{itemize}
 Discretization: $P_1$/$Q_1$ for $c$, backward Euler with 16 steps (the paper: one step), L-BFGS-B
 (scipy) run until it converges (the paper: 80 iterations).
+Choice of $\beta$: Morozov's discrepancy principle. The relative misfit should reach the noise level
+(synthetic), or the model error, i.e.\ the misfit of the reference velocity (C2V, whose clean data have no noise).
 
 \section{Implementation and verification}
 \begin{itemize}
@@ -46,7 +58,8 @@ Discretization: $P_1$/$Q_1$ for $c$, backward Euler with 16 steps (the paper: on
   \item The transport matrix is the same at every time step, so one LU factorization serves all steps of a
         forward solve, and one of the transpose all steps of the adjoint: 49 instead of 456 factorizations in a
         20-iteration test, with identical results.
-  \item Taylor tests of the gradient: rate $2.000$ (both scripts, both regularizations, BDM and $P_1$).
+  \item Taylor tests of the gradient: rate $2.000$ (both scripts, both regularizations, BDM and $P_1$; and
+        $\varphi = \operatorname{curl}\psi$ in 2D, with $\|\nabla\cdot\varphi\| \approx 10^{-16}$).
         Results identical on 1, 2 and 3 MPI ranks.
   \item The original \texttt{compute\_ocd\_reduced} (FEniCS 2019, unchanged) and the port in the paper's setup
         ($P_1$, full $H^1$, $\beta = 10^{-4}$, one step, 80 iterations), same mesh and data:
@@ -102,20 +115,41 @@ discrepancy principle aims for.
         with small $\beta$ is worse.
   \item \textbf{$\beta$:} the error stays within $0.19$--$0.40$ over two decades; the discrepancy principle
         points to $\beta$ between $10^{-2}$ and $10^{-1}$.
-  \item \textbf{The optimizer is not mesh independent:} $244 \to 450 \to 864$ iterations at $\beta = 10^{-2}$.
-        scipy's L-BFGS works in the Euclidean inner product of the dof vector.
+  \item \textbf{scipy's optimizer is not mesh independent:} $244 \to 450 \to 864$ iterations at
+        $\beta = 10^{-2}$. scipy's L-BFGS works in the Euclidean inner product of the dof vector.
 \end{itemize}
 
-\paragraph{Optimizer} ($\beta = 10^{-2}$). moola's L-BFGS with the $H^1$ inner product as Riesz map
-(\texttt{--optimizer moola --inner-product H1}) against scipy:
+\paragraph{Optimizer} ($\beta = 10^{-2}$). L-BFGS turns the gradient (a covector) into a search direction
+through an inner product, the Riesz map. Three choices: scipy (Euclidean on the dofs of $m$, BDM); moola
+with its built-in $H^1$ map on $m$ (BDM, \texttt{--optimizer moola --inner-product H1}); and moola on
+$\varphi = \operatorname{curl}\psi$ with the regularization's own inner product pulled back to $\psi$
+(\texttt{--velocity-space curl --inner-product regularization}):
+\[
+  (u, v)_R = \beta\,\bigl[\, R\bigl(\operatorname{curl}u, \operatorname{curl}v\bigr)
+             + \tfrac{w}{L^2}\,(\operatorname{curl}u, \operatorname{curl}v) + \tfrac{1}{L^4}\,(u, v) \,\bigr],
+\]
+where $R(\cdot,\cdot)$ is the bilinear form of $|\varphi|^2_{H^1}$, jump term included. It matches the Hessian
+of $J$ at high frequencies, where the misfit is weak. The $L^2$ term (weight $w$) stands in for the misfit's
+Hessian at low frequencies; the last term only fixes the constant in $\psi$. moola rescales its initial
+Hessian after the first step, so only the ratio of the terms counts. The map is factorized once.
+Iterations until $J$ is within $0.1\,\%$ of scipy's converged value, and the velocity error:
 \begin{center}
 \small
 \input{figures/synthetic_optimizer_table.tex}
 \end{center}
-moola reaches the same solution in $4$--$5\times$ fewer iterations, but the count still grows with the
-mesh. Its built-in $H^1$ map uses the conforming form $\int \varphi\cdot\psi + \nabla\varphi:\nabla\psi$ and
-leaves out the jump term of $|\varphi|^2_{H^1}$; the regularization's own inner product is the natural
-next candidate.
+moola's built-in $H^1$ map needs $4$--$5\times$ fewer iterations than scipy, but the count still grows
+with the mesh: it acts on $m$, not on $\varphi$, so its search directions have parts that the projection
+removes, and it leaves out the jump term. With the pulled-back map on $\psi$ the count no longer grows
+with the mesh ($56$, $58$, $51$), and an iteration is cheaper (no projection, no new factorization of the
+Riesz map at each call). The curl runs reach scipy's $J^*$ to four digits and the same velocity error: the
+same space and the same minimizer, as the de~Rham argument says. The weight $w$, as $(J - J^*)/J^*$ after
+$k$ iterations ($J^*$: scipy's converged value):
+\begin{center}
+\small
+\input{figures/synthetic_riesz_weight_table.tex}
+\end{center}
+$w = 10^2$ is best, and the default. A small $w$ makes the first steps too long at low frequencies; a large
+$w$ turns the map into the $L^2$ inner product, and the count grows with the mesh again.
 
 \begin{figure}[ht]
   \centering
@@ -153,7 +187,8 @@ mesh the reference velocity is sampled at every 4th voxel per axis, so its mean 
         voxels dominate the $L^2$ norm. The mean speed is $60$--$75\,\%$ of the true one.
   \item \textbf{Cost:} at \SI{0.4}{mm} one run is about 4\,s per iteration on one core, and 300--1000 iterations.
         At \SI{0.2}{mm}, 30--50\,s per iteration on 4 cores. At \SI{0.1}{mm} the LU factorization of the projection
-        ($\approx 4.3$M dofs) will not fit in 48\,GB.
+        ($\approx 4.3$M dofs) will not fit in 48\,GB. The curl form (a potential in $\mathrm{NCE}_1$) has no
+        projection.
 \end{itemize}
 
 \begin{figure}[ht]
@@ -171,9 +206,13 @@ advection-dominated, and plain Galerkin (ours and the paper's) may oscillate whe
 
 \section{Next steps}
 \begin{enumerate}
-  \item \textbf{A mesh-independent optimizer.} Use the regularization's own inner product (with the jump term)
-        as moola's Riesz map, and check that the iteration count stays flat on $24$, $48$, $96$. This decides
-        the cost of every finer run.
+  \item \textbf{The curl form in 3D.} $\varphi = \operatorname{curl}A$ with $A \in \mathrm{NCE}_1$ on the C2V
+        hexahedra, so $\varphi \in \mathrm{NCF}_1 = \mathrm{RT}_1$ ($\approx 1.4$M dofs at \SI{0.1}{mm}), and the
+        regularization's inner product as Riesz map. $A$ is fixed only up to gradients; the Riesz map needs a
+        small $L^2$ term in $A$, and with it, starting from $A = 0$, the iterates have no gradient part. The map
+        is a curl--curl problem: hypre AMS instead of LU at the fine meshes. This removes the projection and
+        decides the cost of every finer run. Check first that the \SI{0.4}{mm} results match those with
+        $\mathrm{BDM}_1$ (on hexahedra, $\mathrm{RT}_1$ and $\mathrm{BDM}_1$ are different spaces).
   \item \textbf{C2V at \SI{0.2}{mm}} with $\beta$ from the discrepancy principle (target misfit $0.047$):
         overnight on this laptop, or on eX3. eX3 can run the whole sweep at once (single-node jobs, 128--384
         cores per node); setting up the pixi environment there is about an hour.
@@ -182,7 +221,18 @@ advection-dominated, and plain Galerkin (ours and the paper's) may oscillate whe
   \item \textbf{Use more snapshots} in the misfit (C2V has 91). One image pair sees only
         $\varphi\cdot\nabla c$, so $\varphi$ is not determined where $c$ is flat.
   \item The noisy C2V variants (10\,\% Gaussian, outliers); stabilization (SUPG or upwind DG) if Galerkin
-        oscillates; at \SI{0.1}{mm} an iterative solver for the projection (or $\mathrm{RT}_1$, $\approx 1.4$M dofs).
+        oscillates.
+  \item \textbf{Other rules for $\beta$} (future work; the discrepancy principle stays the main rule). The
+        generalized discrepancy principle (Tikhonov et al.) includes an operator error, $\|F(\varphi_\beta) -
+        c_\text{obs}\| \approx \delta + h\|\varphi_\beta\|$; it fits clean C2V, where only the mesh's model error
+        is present and we now use it as $\delta$ without a formal basis. Lepskii's balancing principle adapts to
+        the unknown smoothness but needs many solves. Rules without $\delta$, as checks: the L-curve (Hansen;
+        cheap, from the $\beta$ sweeps we have), quasi-optimality, and generalized cross-validation (the trace by
+        random probes with Gauss--Newton Hessian products through the adjoint). Bayesian: $\beta = \sigma^2/\gamma^2$
+        (noise over prior variance) by maximizing the marginal likelihood, with a low-rank Hessian for the
+        log-determinant (Bui-Thanh, Ghattas et al., 2013); this also gives uncertainty estimates. Theory for the
+        nonlinear case: Engl, Hanke and Neubauer (1996, ch.~10--11). None of these helps for the outlier variant
+        while the misfit is $L^2$.
   \item Report the dolfinx-adjoint boundary-condition issue upstream, and the $\tau$ and units findings to the
         authors.
 \end{enumerate}

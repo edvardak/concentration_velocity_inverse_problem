@@ -9,6 +9,14 @@ Synthetic, the paper's full H1 norm (results/synthetic/full_H1):
 Synthetic, moola with the H1 Riesz map, 200 iterations (results/synthetic/moola):
     pixi run python src/invert_velocity.py --optimizer moola --inner-product H1 --cells N --maxiter 200 \
         --output results/synthetic/moola/nN_beta1e-2 --export results/synthetic/moola/nN_beta1e-2.npz
+Synthetic, phi = curl psi, moola with the regularization's inner product, 200 iterations (results/synthetic/curl):
+    pixi run python src/invert_velocity.py --velocity-space curl --optimizer moola --inner-product regularization \
+        --cells N --maxiter 200 --output results/synthetic/curl/nN_beta1e-2 \
+        --export results/synthetic/curl/nN_beta1e-2.npz
+The same with the weight W of the Riesz map's L2 term, 40 iterations, N = 24, 96 (results/synthetic/riesz_weight):
+    pixi run python src/invert_velocity.py --velocity-space curl --optimizer moola --inner-product regularization \
+        --riesz-weight W --cells N --maxiter 40 --output results/synthetic/riesz_weight/nN_wW \
+        --export results/synthetic/riesz_weight/nN_wW.npz
 C2V_brain at 0.4 mm, clean data (results/c2v/clean/stride4):
     pixi run mpirun -n 2 python src/invert_velocity_c2v.py --data data/C2V_brain/<...>_stride4.vtkhdf --beta B \
         --output results/c2v/clean/stride4/betaB
@@ -91,19 +99,54 @@ lines += [norm_row(r"$|\varphi|^2_{H^1}$", b, runs[48, b]) for b in betas]
 lines += [r"\bottomrule", r"\end{tabular}"]
 (out / "synthetic_norm_table.tex").write_text("\n".join(lines) + "\n")
 
-# moola vs. scipy: iterations until J is within 0.1 % of scipy's converged J (moola logs J per iteration)
-lines = [r"\begin{tabular}{lrrrr}", r"\toprule",
-         r"grid & scipy: its to convergence & moola: its to 0.1\,\% & error scipy & error moola (200 its) \\",
+# Optimizers: iterations until J is within 0.1 % of scipy's converged J (moola logs J per iteration).
+# BDM with scipy and with moola's H1 map; curl with the regularization's inner product as Riesz map.
+
+
+def J_history(log):
+    """J at iterations 0, 1, ... from a moola log"""
+    return [float(v) for _, v in re.findall(r"iteration = (\d+):\s*objective = ([0-9.eE+-]+)", log.read_text())]
+
+
+def iterations_to(history, J_target):
+    k = next((k for k, J in enumerate(history) if J <= J_target), None)
+    return f"{k}" if k is not None else f"$>{len(history) - 1}$"
+
+
+J_star = {n: float(runs[n, "1e-2"]["J_opt"]) for n in grids}  # scipy, BDM, converged
+lines = [r"\begin{tabular}{lrrrrrr}", r"\toprule",
+         r" & \multicolumn{3}{c}{iterations} & \multicolumn{3}{c}{error} \\",
+         r"\cmidrule(lr){2-4} \cmidrule(lr){5-7}",
+         r"grid & scipy & moola $H^1$ & curl, $R$ & scipy & moola $H^1$ & curl, $R$ \\",
          r"\midrule"]  # fmt: skip
 for n in grids:
-    scipy_run, moola_run = runs[n, "1e-2"], np.load(f"results/synthetic/moola/n{n}_beta1e-2.npz")
-    log = pathlib.Path(f"results/synthetic/moola/n{n}_beta1e-2.log").read_text()
-    history = re.findall(r"iteration = (\d+):\s*objective = ([0-9.eE+-]+)", log)
-    within = next(int(k) for k, value in history if float(value) <= 1.001 * float(scipy_run["J_opt"]))
-    lines.append(f"${n}\\times{n}$ & {its(scipy_run)} & {within} & {float(scipy_run['velocity_error']):.3f} & "
-                 f"{float(moola_run['velocity_error']):.3f} \\\\")  # fmt: skip
+    scipy_run = runs[n, "1e-2"]
+    moola_run, curl_run = (np.load(f"results/synthetic/{d}/n{n}_beta1e-2.npz") for d in ("moola", "curl"))
+    moola_its, curl_its = (
+        iterations_to(J_history(pathlib.Path(f"results/synthetic/{d}/n{n}_beta1e-2.log")), 1.001 * J_star[n])
+        for d in ("moola", "curl")
+    )
+    lines.append(f"${n}\\times{n}$ & {its(scipy_run)} & {moola_its} & {curl_its} & "
+                 f"{float(scipy_run['velocity_error']):.3f} & {float(moola_run['velocity_error']):.3f} & "
+                 f"{float(curl_run['velocity_error']):.3f} \\\\")  # fmt: skip
 lines += [r"\bottomrule", r"\end{tabular}"]
 (out / "synthetic_optimizer_table.tex").write_text("\n".join(lines) + "\n")
+
+# The weight w of the L2 term in the Riesz map R: (J - J*) / J* after k iterations, on 24 x 24 and 96 x 96
+weights, weight_grids, checkpoints = ["1e0", "1e2", "1e4", "1e6"], [24, 96], [10, 20, 40]
+lines = [r"\begin{tabular}{l" + "rrr" * len(weight_grids) + "}", r"\toprule",
+         " & " + " & ".join(rf"\multicolumn{{3}}{{c}}{{${n}\times{n}$}}" for n in weight_grids) + r" \\",
+         " ".join(rf"\cmidrule(lr){{{2 + 3 * i}-{4 + 3 * i}}}" for i in range(len(weight_grids))),
+         "$w$" + "".join(f" & $k = {k}$" for k in checkpoints) * len(weight_grids) + r" \\",
+         r"\midrule"]  # fmt: skip
+for w in weights:
+    cells = []
+    for n in weight_grids:
+        history = J_history(pathlib.Path(f"results/synthetic/riesz_weight/n{n}_w{w}.log"))
+        cells += [f"{(history[k] - J_star[n]) / J_star[n]:.3f}" for k in checkpoints]
+    lines.append(f"${power(w)}$ & " + " & ".join(cells) + r" \\")
+lines += [r"\bottomrule", r"\end{tabular}"]
+(out / "synthetic_riesz_weight_table.tex").write_text("\n".join(lines) + "\n")
 
 # |phi| with arrows. Rows: beta. Columns: phi_true, then the recovered phi per grid.
 vmax = 4.5  # um/min, above the true peak 4.17

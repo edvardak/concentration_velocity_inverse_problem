@@ -11,7 +11,8 @@ where c = c_phi solves the transport equation (paper eq. 1, with alpha = 1, r = 
     c(t1) = c_mri(t1)                                in Omega
 
 The velocity is either H(div) and exactly divergence-free (BDM_1, default; as the incompressible
-flows of the methods we compare with), or vector P1 (CG, as in the paper). The regularization is
+flows of the methods we compare with), the curl of a stream function (curl: the same discrete
+space as BDM, without the projection), or vector P1 (CG, as in the paper). The regularization is
 the H1 seminorm |phi|^2_H1 = ||grad phi||^2 (default), or the paper's full H1 norm
 ||phi||^2 + ||grad phi||^2, whose L2 part pulls the speed towards zero.
 
@@ -42,8 +43,9 @@ import ufl
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--n-steps", type=int, default=16, help="backward Euler steps over (t1, t2]; the paper used 1")
 parser.add_argument("--n-steps-data", type=int, default=72, help="steps used to generate the synthetic data")
-parser.add_argument("--velocity-space", choices=["BDM", "CG"], default="BDM",
-                    help="BDM: H(div), divergence-free; CG: vector P1, as in the paper")  # fmt: skip
+parser.add_argument("--velocity-space", choices=["BDM", "curl", "CG"], default="BDM",
+                    help="BDM: H(div), divergence-free (by a projection); curl: phi = curl psi, psi in P2, "
+                         "divergence-free by construction; CG: vector P1, as in the paper")  # fmt: skip
 parser.add_argument("--beta", type=float, default=1e-2, help="regularization weight (paper: 1e-4)")
 parser.add_argument("--regularization", choices=["H1-seminorm", "H1"], default="H1-seminorm",
                     help="H1-seminorm: ||grad phi||^2; H1: ||phi||^2 + ||grad phi||^2, as in the paper")  # fmt: skip
@@ -51,7 +53,11 @@ parser.add_argument("--noise", type=float, default=0.01, help="Gaussian noise, r
 parser.add_argument("--seed", type=int, default=0, help="seed of the noise")
 parser.add_argument("--maxiter", type=int, default=1000, help="L-BFGS iterations at most (paper: 80)")
 parser.add_argument("--optimizer", choices=["scipy", "moola"], default="scipy", help="scipy: as in the paper")
-parser.add_argument("--inner-product", choices=["L2", "H1"], default="H1", help="Riesz map for --optimizer moola")
+parser.add_argument("--inner-product", choices=["L2", "H1", "regularization"], default="H1",
+                    help="Riesz map for --optimizer moola; regularization: the inner product of the "
+                         "regularization term (CG and curl only)")  # fmt: skip
+parser.add_argument("--riesz-weight", type=float, default=1e2,
+                    help="weight w of the L2 term (phi, phi) / L^2 in --inner-product regularization")  # fmt: skip
 parser.add_argument("--cells", type=int, default=48, help="mesh cells per side")
 parser.add_argument("--cells-data", type=int, default=192, help="mesh cells per side for the synthetic data")
 parser.add_argument("--taylor", action="store_true", help="run a Taylor test of the gradient first")
@@ -59,6 +65,8 @@ parser.add_argument("--output", default="results/synthetic/run", help="prefix of
 parser.add_argument("--export", type=str, help="write data, results and metrics to this .npz (make_figures.py)")
 parser.add_argument("--no-lu-reuse", action="store_true", help="refactorize at every time step (for checking)")
 args = parser.parse_args()
+if args.inner_product == "regularization" and args.velocity_space == "BDM":
+    parser.error("--inner-product regularization needs --velocity-space CG or curl (BDM's control is not phi)")
 
 comm = MPI.COMM_WORLD
 log = PETSc.Sys.Print  # prints on rank 0 only
@@ -201,6 +209,7 @@ with pyadjoint.stop_annotating():
     c_mri2.x.array[:num_owned] = np.maximum(c_mri2.x.array[:num_owned], 0.0)  # non_negativize(), as in braintransport
     c_mri2.x.scatter_forward()
 
+
 # ---------------------------------------------------------------------------------------------
 # The velocity. CG (the paper): phi is the control m itself, vector P1. BDM: phi lies in H(div)
 # (BDM_1, normal component continuous between cells) and is exactly divergence-free: the control
@@ -209,10 +218,25 @@ with pyadjoint.stop_annotating():
 # div(BDM_1) lies in DG_0, so div phi = 0 in every cell. The projection's matrix does not depend
 # on m, so its LU factorization is kept for the whole optimization.
 # ---------------------------------------------------------------------------------------------
+#
+# curl: the discrete de Rham complex P2 --curl--> BDM_1 --div--> DG_0 is exact on the square, so the
+# divergence-free fields of BDM_1 are exactly the curls of P2 stream functions psi:
+#     phi = curl psi = (d psi/dy, -d psi/dx),
+# divergence-free by construction (no projection, no solve). The control is psi; psi + const gives
+# the same phi, and J does not see that direction.
+# ---------------------------------------------------------------------------------------------
+def curl(psi):
+    return ufl.as_vector((psi.dx(1), -psi.dx(0)))
+
+
 if args.velocity_space == "CG":
     M = Q
     m = dolfinx_adjoint.Function(M, name="phi")  # control, initial guess 0
     phi = m
+elif args.velocity_space == "curl":
+    M = dolfinx.fem.functionspace(mesh, ("Lagrange", 2))
+    m = dolfinx_adjoint.Function(M, name="psi")  # control, initial guess 0
+    phi = curl(m)
 else:
     bdm = basix.ufl.element("BDM", mesh.basix_cell(), 1)
     M = dolfinx.fem.functionspace(mesh, bdm)
@@ -232,18 +256,25 @@ else:
 # Reduced functional  J(m) = 1/2 ||c_phi(t2) - c_mri(t2)||^2 + 1/2 beta |phi|^2_H1   (eq. 3, with
 # the seminorm |phi|^2_H1 = ||grad phi||^2). It penalizes only variation of phi, not its size, so
 # it does not pull the speed towards zero; --regularization H1 adds ||phi||^2, as in the paper.
-# A BDM phi is only piecewise smooth, so its gradient is taken cell by cell, plus a penalty on
-# the jumps between cells (only the tangential component can jump).
+# A BDM (or curl) phi is only piecewise smooth, so its gradient is taken cell by cell, plus a
+# penalty on the jumps between cells (only the tangential component can jump).
 # ---------------------------------------------------------------------------------------------
 c, problem = simulate(phi, c_mri1, c_mri2, args.n_steps)
 
+
+def regularization_form(a, b):
+    """The symmetric bilinear form of the regularization: regularization_form(phi, phi) = |phi|^2_H1."""
+    form = ufl.inner(ufl.grad(a), ufl.grad(b)) * ufl.dx
+    if args.regularization == "H1":
+        form += ufl.inner(a, b) * ufl.dx
+    if args.velocity_space in ("BDM", "curl"):
+        h = ufl.avg(ufl.CellDiameter(mesh))
+        form += 10.0 / h * ufl.inner(ufl.jump(a), ufl.jump(b)) * ufl.dS
+    return form
+
+
 beta = dolfinx.fem.Constant(mesh, args.beta)
-H1_squared = ufl.inner(ufl.grad(phi), ufl.grad(phi)) * ufl.dx
-if args.regularization == "H1":
-    H1_squared += ufl.inner(phi, phi) * ufl.dx
-if args.velocity_space == "BDM":
-    h = ufl.avg(ufl.CellDiameter(mesh))
-    H1_squared += 10.0 / h * ufl.inner(ufl.jump(phi), ufl.jump(phi)) * ufl.dS
+H1_squared = regularization_form(phi, phi)
 misfit = dolfinx_adjoint.assemble_scalar(0.5 * (c - c_mri2) ** 2 * ufl.dx)
 regularization = dolfinx_adjoint.assemble_scalar(0.5 * beta * H1_squared)
 J = misfit + regularization
@@ -259,8 +290,12 @@ Jhat = pyadjoint.ReducedFunctional(
 
 if args.taylor:
     phi0, dphi = dolfinx_adjoint.Function(M), dolfinx_adjoint.Function(M)
-    phi0.interpolate(lambda x: 0.5 * U * np.vstack([np.cos(x[1] / L), np.sin(x[0] / L)]))
-    dphi.interpolate(lambda x: 0.1 * U * np.vstack([np.sin(3 * x[1] / L), np.cos(2 * x[0] / L)]))
+    if args.velocity_space == "curl":  # stream functions, in mm^2/h
+        phi0.interpolate(lambda x: 0.5 * U * L * np.sin(x[0] / L) * np.cos(x[1] / L))
+        dphi.interpolate(lambda x: 0.1 * U * L * np.cos(3 * x[0] / L) * np.sin(2 * x[1] / L))
+    else:
+        phi0.interpolate(lambda x: 0.5 * U * np.vstack([np.cos(x[1] / L), np.sin(x[0] / L)]))
+        dphi.interpolate(lambda x: 0.1 * U * np.vstack([np.sin(3 * x[1] / L), np.cos(2 * x[0] / L)]))
     rate = pyadjoint.taylor_test(Jhat, phi0, dphi)
     log(f"Taylor test: min convergence rate {rate:.3f} (expect 2)")
 
@@ -272,6 +307,16 @@ if args.taylor:
 #          rank runs it on a copy of the global vector (the owned dofs of all ranks, in rank order).
 #   moola: L2 or H1 on phi as a function, so the metric does not depend on the mesh. Costs extra
 #          mass/stiffness solves (moola refactorizes that matrix on every call).
+#          --inner-product regularization: the inner product of the regularization term, pulled
+#          back to the control m (phi = m or phi = curl m), plus lower-order terms that make it
+#          positive definite (the seminorm is zero for constant phi, and curl is zero for constant psi):
+#              (u, v)_R = beta [ regularization_form(phi(u), phi(v)) + w (phi(u), phi(v)) / L^2
+#                                + (u, v) / L^4 (curl only) ].
+#          This matches the Hessian of J at high frequencies, where the misfit term is weak; the L2
+#          term (weight w, --riesz-weight) stands in for the misfit's Hessian at low frequencies.
+#          moola rescales the map after the first step, so only the ratio of the terms counts. The
+#          (u, v) / L^4 term only fixes the constant in psi, which J and the gradient do not see.
+#          Our own map, so that its LU factorization is made once.
 # ---------------------------------------------------------------------------------------------
 m_opt = dolfinx_adjoint.Function(M, name="m_opt")
 log(f"J(phi=0) = {float(J):.4e}  (misfit {float(misfit):.4e})")
@@ -308,12 +353,42 @@ if args.optimizer == "scipy":
     converged = result.status == 0
     log(f"L-BFGS-B: {result.message}")
 else:
+    import dolfinx.fem.petsc
     import moola
     from moola.adaptors import DolfinxPrimalVector
 
+    riesz_map = None  # moola's own L2 or H1 map
+    if args.inner_product == "regularization":
+        u_, v_ = ufl.TrialFunction(M), ufl.TestFunction(M)
+        velocity = curl if args.velocity_space == "curl" else (lambda f: f)
+        R = regularization_form(velocity(u_), velocity(v_))
+        R += args.riesz_weight * ufl.inner(velocity(u_), velocity(v_)) / L**2 * ufl.dx
+        if args.velocity_space == "curl":
+            R += u_ * v_ / L**4 * ufl.dx
+        R_matrix = dolfinx.fem.petsc.assemble_matrix(dolfinx.fem.form(args.beta * R))
+        R_matrix.assemble()
+        R_solver = PETSc.KSP().create(comm)
+        R_solver.setOperators(R_matrix)
+        R_solver.setType("preonly")
+        R_solver.getPC().setType("lu")
+        R_solver.getPC().setFactorSolverType("mumps")
+
+        class RieszMap:  # the interface moola's DolfinxVector expects
+            def primal_map(self, x, b):  # x = R^-1 b
+                R_solver.solve(b.petsc_vec, x.petsc_vec)
+                x.scatter_forward()
+
+            def dual_map(self, x):  # R x
+                y = dolfinx.la.vector(M.dofmap.index_map, M.dofmap.index_map_bs)
+                R_matrix.mult(x.petsc_vec, y.petsc_vec)
+                y.scatter_forward()
+                return y
+
+        riesz_map = RieszMap()
+
     solution = moola.BFGS(
         pyadjoint.MoolaOptimizationProblem(Jhat),
-        DolfinxPrimalVector(dolfinx_adjoint.Function(M), inner_product=args.inner_product),
+        DolfinxPrimalVector(dolfinx_adjoint.Function(M), inner_product=args.inner_product, riesz_map=riesz_map),
         # tolerances 0: run maxiter iterations (moola's stopping tests differ from scipy's)
         options={"maxiter": args.maxiter, "jtol": 0, "rjtol": 0, "gtol": 0, "rgtol": 0, "mem_lim": 10, "display": 2},
     ).solve()
@@ -338,11 +413,20 @@ with pyadjoint.stop_annotating():
 
     log(f"\n{args.optimizer} L-BFGS: {n_iterations} iterations, {t_opt:.1f} s")
     m_true = dolfinx_adjoint.Function(M)
-    m_true.interpolate(cellular_flow)  # projects to itself: its BDM interpolant is divergence-free too
+    if args.velocity_space == "curl":  # the stream function of cellular_flow
+        m_true.interpolate(lambda x: U * L / np.pi * np.sin(np.pi * x[0] / L) * np.sin(np.pi * x[1] / L))
+    else:
+        m_true.interpolate(cellular_flow)  # projects to itself: its BDM interpolant is divergence-free too
     J_zero, J_true, J_opt = float(Jhat(dolfinx_adjoint.Function(M))), float(Jhat(m_true)), float(Jhat(m_opt))
     log(f"J(phi_opt) = {J_opt:.4e}   vs   J(phi_true) = {J_true:.4e}")
     c_opt = c.block_variable.saved_output  # c(t2) from the last tape replay, i.e. at m_opt
-    phi_opt = m_opt if args.velocity_space == "CG" else projected.block_variable.saved_output.sub(0).collapse()
+    if args.velocity_space == "CG":
+        phi_opt = m_opt
+    elif args.velocity_space == "curl":  # curl of P2 is linear in each cell: exact in discontinuous P1
+        phi_opt = dolfinx.fem.Function(dolfinx.fem.functionspace(mesh, ("Discontinuous Lagrange", 1, (2,))))
+        phi_opt.interpolate(dolfinx.fem.Expression(curl(m_opt), phi_opt.function_space.element.interpolation_points))
+    else:
+        phi_opt = projected.block_variable.saved_output.sub(0).collapse()
     misfit_relative = l2(c_opt - c_mri2) / l2(c_mri2)
     velocity_error = l2(phi_opt - phi_true) / l2(phi_true)
     log(f"misfit ||c - c_mri2|| / ||c_mri2||        = {misfit_relative:.3e}")
