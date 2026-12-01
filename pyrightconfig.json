@@ -1,0 +1,19 @@
+{
+  "typeCheckingMode": "basic",
+  "venvPath": ".pixi/envs",
+  "venv": "default",
+  "stubPath": "typings",
+  "exclude": [".pixi", "results", "data", "note"],
+  "ignore": ["literature/validate_against_braintransport.py"],
+
+  "reportOptionalSubscript": "none",
+  "reportOptionalMemberAccess": "none",
+  "reportOptionalOperand": "none",
+  "reportOptionalIterable": "none",
+  "reportOptionalCall": "none",
+  "reportArgumentType": "none",
+  "reportCallIssue": "none",
+  "reportOperatorIssue": "none",
+  "reportUnhashable": "none",
+  "reportAssignmentType": "none"
+}

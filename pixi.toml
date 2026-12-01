@@ -15,6 +15,7 @@ matplotlib = "*"
 pandas = "*"
 io4dolfinx = "1.5.*"
 scifem = "0.27.*"
+basedpyright = ">=1.40.2,<2"
 
 # One thread per process: parallelism comes from MPI. With threaded BLAS/OpenMP, several runs or
 # ranks on one machine oversubscribe the cores (here 10x slower).
