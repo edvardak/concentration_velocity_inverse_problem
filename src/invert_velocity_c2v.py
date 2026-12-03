@@ -1,6 +1,9 @@
-"""Velocity inversion of Vinje et al. (2023) on the C2V_brain dataset (github.com/Vaezi92/C2V_brain).
+"""Velocity from tracer snapshots on the C2V_brain dataset (github.com/Vaezi92/C2V_brain): the method we
+recommend, in 3D.
 
-Same method as invert_velocity.py. Given the tracer at two times t1 < t2, find phi(x) minimizing
+The same method as invert_velocity.py (the inversion of Vinje et al. 2023, with a divergence-free
+velocity, the H1 seminorm and L-BFGS in the regularization's inner product). Given the tracer at
+two times t1 < t2, find phi(x) minimizing
 
     1/2 ||c_obs(t2) - c_phi(t2)||^2_L2  +  1/2 beta |phi|^2_H1                              (eq. 3)
 
@@ -9,10 +12,8 @@ where c_phi solves (eq. 1, alpha = 1, r = 0)
     dc/dt - div(D grad c) + div(c phi) = 0     in Omega x (t1, t2],     c(t1) = c_obs(t1),
     c = c_obs(t) on dOmega, linear in time between consecutive snapshots                   (eq. 2)
 
-The velocity is H(div) and exactly divergence-free (BDM_1, default), the curl of a vector potential
-(curl: phi = curl A, A in NCE_k, phi in NCF_k; divergence-free by construction, no projection), or
-vector Q1 (CG, as in the paper). The regularization is the H1 seminorm (default) or the paper's full
-H1 norm; see invert_velocity.py.
+The velocity is H(div) and exactly divergence-free (BDM_1 with a projection); |phi|^2_H1 is the H1
+seminorm with a jump term (see invert_velocity.py).
 
 Configuration, as the C2V README asks to state it: the observations are the concentration snapshots
 and the geometry, plus the dataset's diffusivity D (one constant, like the paper's D* from DTI).
@@ -24,14 +25,13 @@ no interpolation. Units: mm and minutes. Snapshot c@t=k is taken as minute k; th
 not state a unit.
 
 Runs in parallel: io4dolfinx reads and distributes the mesh, and gives each rank the data of its
-own dofs. The scipy optimizer runs identically on every rank, on the gathered dof vector.
+own dofs.
 
 Run:  pixi run python src/make_c2v_mesh.py [--stride 4]
       pixi run mpirun -n 4 python src/invert_velocity_c2v.py [--data data/C2V_brain/<...>_stride4.vtkhdf] [--taylor]
 """
 
 import argparse
-import hashlib
 import pathlib
 import time
 
@@ -47,8 +47,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pyadjoint
 import scifem
-import scipy.optimize
 import ufl
+
+from common import LU, minimize, owned, reduced_functional
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument(
@@ -59,31 +60,13 @@ parser.add_argument(
 parser.add_argument("--t1", type=int, default=5, help="first snapshot (minute)")
 parser.add_argument("--t2", type=int, default=30, help="second snapshot (minute)")
 parser.add_argument("--n-steps", type=int, default=16, help="backward Euler steps over (t1, t2]; the paper used 1")
-parser.add_argument("--velocity-space", choices=["BDM", "curl", "CG"], default="BDM",
-                    help="BDM: H(div), divergence-free (by a projection); curl: phi = curl A, A in NCE_k, "
-                         "divergence-free by construction; CG: vector Q1, as in the paper")  # fmt: skip
-parser.add_argument("--curl-degree", type=int, default=2, help="k of --velocity-space curl")
 parser.add_argument("--beta", type=float, default=10.0,
                     help="regularization weight; aim the misfit at the model error (10 at 0.4 mm)")  # fmt: skip
-parser.add_argument("--regularization", choices=["H1-seminorm", "H1"], default="H1-seminorm",
-                    help="H1-seminorm: ||grad phi||^2; H1: ||phi||^2 + ||grad phi||^2, as in the paper")  # fmt: skip
-parser.add_argument("--maxiter", type=int, default=1000, help="L-BFGS iterations at most (paper: 80)")
-parser.add_argument("--optimizer", choices=["scipy", "moola"], default="scipy", help="scipy: as in the paper")
-parser.add_argument("--inner-product", choices=["L2", "H1", "regularization"], default="H1",
-                    help="Riesz map for --optimizer moola; regularization: the inner product of the "
-                         "regularization term (for BDM: on the control m, not on phi = P m)")  # fmt: skip
-parser.add_argument("--riesz-weight", type=float, default=1e2,
-                    help="weight w of the L2 term (phi, phi) / L^2 in --inner-product regularization")  # fmt: skip
-parser.add_argument("--riesz-solver", choices=["lu", "amg"], default="lu",
-                    help="for --inner-product regularization: lu (MUMPS) or amg (CG + BoomerAMG; BDM and CG "
-                         "only: it scales to fine meshes)")  # fmt: skip
+parser.add_argument("--maxiter", type=int, default=200, help="L-BFGS iterations (all are run)")
 parser.add_argument("--taylor", action="store_true", help="run a Taylor test of the gradient first")
 parser.add_argument("--check-forward", action="store_true", help="only compare phi = 0 and phi_true, then stop")
-parser.add_argument("--no-lu-reuse", action="store_true", help="refactorize at every time step (for checking)")
 parser.add_argument("--output", type=pathlib.Path, default=pathlib.Path("results/c2v"))
 args = parser.parse_args()
-if args.riesz_solver == "amg" and args.velocity_space == "curl":
-    parser.error("--riesz-solver amg does not fit the curl map (4th order in A); use BDM")
 
 comm = MPI.COMM_WORLD
 log = PETSc.Sys.Print  # prints on rank 0 only
@@ -95,7 +78,7 @@ m_per_s_to_mm_per_min = 1e3 * 60
 # ---------------------------------------------------------------------------------------------
 mesh = io4dolfinx.read_mesh(args.data, comm, backend="vtkhdf")
 V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))  # concentration c
-Q = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (3,)))  # velocity phi
+Q = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (3,)))  # phi_true (as in the data) and pictures
 log(f"mesh: {mesh.topology.index_map(3).size_global} hexahedra, {mesh.topology.index_map(0).size_global} "
     f"vertices, on {comm.size} process(es)")  # fmt: skip
 
@@ -108,21 +91,9 @@ def read(space, name, time, scale=1.0):
     return f
 
 
-def owned(f):
-    """The dof values this rank owns (the rest of f.x.array are ghosts)."""
-    index_map = f.function_space.dofmap.index_map
-    return f.x.array[: index_map.size_local * f.function_space.dofmap.index_map_bs]
-
-
 def norm(values):
     """Euclidean norm of a distributed dof vector, given each rank's owned values."""
     return np.sqrt(comm.allreduce(np.dot(values, values), op=MPI.SUM))
-
-
-def norm_L2(expr):
-    """L2 norm of a UFL expression over the brain."""
-    return np.sqrt(comm.allreduce(dolfinx.fem.assemble_scalar(dolfinx.fem.form(ufl.inner(expr, expr) * ufl.dx)),
-                                  op=MPI.SUM))  # fmt: skip
 
 
 c_obs = {t: read(V, "c", t) for t in range(args.t1, args.t2 + 1)}
@@ -143,11 +114,8 @@ boundary_dofs = dolfinx.fem.locate_dofs_topological(V, 2, dolfinx.mesh.exterior_
 # ---------------------------------------------------------------------------------------------
 # Forward model: backward Euler for eq. (1) with boundary data from eq. (2). As in
 # invert_velocity.py, A(phi) is the same at every step, so one LU factorization of A (and of A^T in
-# the adjoint sweep) serves all steps, and is dropped whenever phi changes.
+# the adjoint sweep) serves all steps, and is dropped whenever phi changes (common.LU).
 # ---------------------------------------------------------------------------------------------
-lu = {"ksp_type": "preonly", "pc_type": "lu", "pc_factor_mat_solver_type": "mumps", "ksp_error_if_not_converged": True}
-if not args.no_lu_reuse:
-    lu["ksp_reuse_preconditioner"] = True
 
 
 def simulate(phi, n_steps):
@@ -170,7 +138,7 @@ def simulate(phi, n_steps):
         return [dolfinx_adjoint.dirichletbc((1 - w) * c_obs[k] + w * c_obs[k + 1], boundary_dofs, V=V)]
 
     problem = dolfinx_adjoint.LinearProblem(
-        a, rhs, u=c, bcs=boundary_data(1), petsc_options=lu, adjoint_petsc_options=lu
+        a, rhs, u=c, bcs=boundary_data(1), petsc_options=LU, adjoint_petsc_options=LU
     )
     for n in range(1, n_steps + 1):
         problem.bcs = boundary_data(n)
@@ -179,80 +147,32 @@ def simulate(phi, n_steps):
     return c, problem
 
 
-def drop_lu_factors(ksp, controls):
-    """phi changed, so A(phi) did too: discard the stored LU factors; the next solve refactorizes once."""
-    A, P = ksp.getOperators()
-    ksp.getPC().reset()
-    ksp.setOperators(A, P)
-    return controls
-
-
 # ---------------------------------------------------------------------------------------------
-# The velocity, as in invert_velocity.py. CG: phi is the control m, vector Q1. BDM: the control m
-# in BDM_1 is projected onto divergence-free fields: (phi, p) in BDM_1 x DG_0 with
+# The velocity, as in invert_velocity.py: the control m in BDM_1 is projected onto divergence-free
+# fields, (phi, p) in BDM_1 x DG_0 with
 #     (phi, w) - (p, div w) = (m, w)   for all w,        (div phi, q) = 0   for all q,
 # so div phi = 0 in every cell; one LU factorization of the projection for the whole optimization.
 # On hexahedra BDM needs a variant for its interior (DPC) part.
-#
-# curl: on hexahedra the discrete de Rham complex Q_k --grad--> NCE_k --curl--> NCF_k --div--> DQ_k-1
-# is exact up to the domain's topology, so the divergence-free fields of NCF_k (RT_k on hexahedra)
-# are the curls of vector potentials A in NCE_k (edge elements, --curl-degree k):
-#     phi = curl A,
-# divergence-free by construction (no projection, no solve). The control is A; A + grad q gives the
-# same phi, and J does not see these directions. Not a curl: a field with net flux through an inner
-# boundary (a cavity). The 0.4 mm mesh has one cavity (19 mm^2), and the reference velocity's net
-# flux through it is 0.3 % of its total |phi.n| on the boundary, so this loses nothing that matters.
-# Unlike in 2D (curl P2 = the divergence-free part of BDM_1), no k gives BDM's space. The L2
-# projection of the reference velocity onto each space at 0.4 mm has the relative error
-#     divergence-free BDM_1: 0.20 (60k dofs),   curl NCE_1: 0.46 (22k),   curl NCE_2: 0.16 (160k),
-# so k = 1 is too coarse (in a cell, phi_x is linear in x and constant in y and z, and so on) and
-# k = 2 (the default) is the closest match.
 # ---------------------------------------------------------------------------------------------
 volume = comm.allreduce(dolfinx.fem.assemble_scalar(dolfinx.fem.form(1.0 * ufl.dx(domain=mesh))), op=MPI.SUM)
 L = volume ** (1 / 3)  # mm, the length scale of the brain in the Riesz map (7.3 mm)
-if args.velocity_space == "CG":
-    M = Q
-    m = dolfinx_adjoint.Function(M, name="phi")  # control, initial guess 0
-    phi = m
-elif args.velocity_space == "curl":
-    M = dolfinx.fem.functionspace(mesh, ("N1curl", args.curl_degree))
-    m = dolfinx_adjoint.Function(M, name="A")  # control, initial guess 0
-    phi = ufl.curl(m)
-    log(f"vector potential: {M.dofmap.index_map.size_global} NCE_{args.curl_degree} dofs")
-else:
-    bdm = basix.ufl.element("BDM", mesh.basix_cell(), 1, dpc_variant=basix.DPCVariant.legendre,
-                            lagrange_variant=basix.LagrangeVariant.legendre)  # fmt: skip
-    M = dolfinx.fem.functionspace(mesh, bdm)
-    m = dolfinx_adjoint.Function(M, name="m")  # control, initial guess 0
-    W = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([bdm, basix.ufl.element("DG", mesh.basix_cell(), 0)]))
-    (phi_, p_), (w_, q_) = ufl.TrialFunctions(W), ufl.TestFunctions(W)
-    projected = dolfinx_adjoint.Function(W, name="phi_p")
-    keep_lu = {**lu, "ksp_reuse_preconditioner": True}
-    projection = dolfinx_adjoint.LinearProblem(
-        (ufl.inner(phi_, w_) - p_ * ufl.div(w_) - ufl.div(phi_) * q_) * ufl.dx, ufl.inner(m, w_) * ufl.dx,
-        u=projected, petsc_options=keep_lu, adjoint_petsc_options=keep_lu,
-    )  # fmt: skip
-    t_start = time.perf_counter()
-    projection.solve()
-    log(f"divergence-free projection: {M.dofmap.index_map.size_global} BDM dofs, {time.perf_counter() - t_start:.1f} s")
-    phi = ufl.split(projected)[0]
+bdm = basix.ufl.element("BDM", mesh.basix_cell(), 1, dpc_variant=basix.DPCVariant.legendre,
+                        lagrange_variant=basix.LagrangeVariant.legendre)  # fmt: skip
+M = dolfinx.fem.functionspace(mesh, bdm)
+m = dolfinx_adjoint.Function(M, name="m")  # control, initial guess 0
+W = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([bdm, basix.ufl.element("DG", mesh.basix_cell(), 0)]))
+(phi_, p_), (w_, q_) = ufl.TrialFunctions(W), ufl.TestFunctions(W)
+projected = dolfinx_adjoint.Function(W, name="phi_p")
+projection = dolfinx_adjoint.LinearProblem(
+    (ufl.inner(phi_, w_) - p_ * ufl.div(w_) - ufl.div(phi_) * q_) * ufl.dx, ufl.inner(m, w_) * ufl.dx,
+    u=projected, petsc_options=LU, adjoint_petsc_options=LU,
+)  # fmt: skip
+t_start = time.perf_counter()
+projection.solve()
+log(f"divergence-free projection: {M.dofmap.index_map.size_global} BDM dofs, {time.perf_counter() - t_start:.1f} s")
+phi = ufl.split(projected)[0]
 m_true = dolfinx_adjoint.Function(M, name="m_true")  # the reference velocity, as a control value
-if args.velocity_space == "curl":
-    # The A whose curl is closest to phi_true in L2: (curl A, curl B) + eps (A, B) = (phi_true, curl B)
-    # for all B. The small eps term only fixes the gradient part of A (the gauge).
-    with pyadjoint.stop_annotating():
-        u_, v_ = ufl.TrialFunction(M), ufl.TestFunction(M)
-        A_true = dolfinx.fem.Function(M)
-        dolfinx.fem.petsc.LinearProblem(
-            (ufl.inner(ufl.curl(u_), ufl.curl(v_)) + 1e-6 / L**2 * ufl.inner(u_, v_)) * ufl.dx,
-            ufl.inner(phi_true, ufl.curl(v_)) * ufl.dx,
-            u=A_true, petsc_options=lu, petsc_options_prefix="A_true_",
-        ).solve()  # fmt: skip
-        m_true.x.array[:] = A_true.x.array
-        lost = norm_L2(ufl.curl(A_true) - phi_true) / norm_L2(phi_true)
-    log(f"reference velocity as a curl: ||curl A_true - phi_true|| / ||phi_true|| = {lost:.3f}")
-else:
-    m_true.interpolate(phi_true)
+m_true.interpolate(phi_true)
 
 # ---------------------------------------------------------------------------------------------
 # Reduced functional  J(m) = 1/2 ||c_phi(t2) - c_obs(t2)||^2 + 1/2 beta |phi|^2_H1   (eq. 3)
@@ -265,13 +185,9 @@ log(f"first forward solve ({args.n_steps} steps, recorded on the tape): {time.pe
 
 def regularization_form(a, b):
     """The symmetric bilinear form of the regularization: regularization_form(phi, phi) = |phi|^2_H1."""
-    form = ufl.inner(ufl.grad(a), ufl.grad(b)) * ufl.dx
-    if args.regularization == "H1":
-        form += ufl.inner(a, b) * ufl.dx
-    if args.velocity_space in ("BDM", "curl"):
-        h = ufl.avg(ufl.CellDiameter(mesh))
-        form += 10.0 / h * ufl.inner(ufl.jump(a), ufl.jump(b)) * ufl.dS
-    return form
+    h = ufl.avg(ufl.CellDiameter(mesh))
+    return (ufl.inner(ufl.grad(a), ufl.grad(b)) * ufl.dx
+            + 10.0 / h * ufl.inner(ufl.jump(a), ufl.jump(b)) * ufl.dS)  # fmt: skip
 
 
 beta = dolfinx.fem.Constant(mesh, args.beta)
@@ -280,13 +196,7 @@ misfit = dolfinx_adjoint.assemble_scalar(0.5 * (c - c_obs[args.t2]) ** 2 * ufl.d
 regularization = dolfinx_adjoint.assemble_scalar(0.5 * beta * H1_squared)
 J = misfit + regularization
 
-Jhat = pyadjoint.ReducedFunctional(
-    J,
-    pyadjoint.Control(m),
-    # _get_or_build_adjoint_solver() is private dolfinx-adjoint API: the adjoint KSP of this problem
-    eval_cb_pre=lambda controls: drop_lu_factors(problem.solver, controls),
-    derivative_cb_pre=lambda controls: drop_lu_factors(problem._get_or_build_adjoint_solver().solver, controls),
-)
+Jhat = reduced_functional(J, m, problem)
 
 if args.check_forward:
     # Model consistency: with the reference velocity the forward model should reproduce c_obs(t2)
@@ -311,129 +221,43 @@ if args.taylor:
     log(f"Taylor test: min convergence rate {rate:.3f} (expect 2)")
 
 # ---------------------------------------------------------------------------------------------
-# Optimize with L-BFGS (see invert_velocity.py for scipy vs. moola).
-#   --inner-product regularization (as invert_velocity.py): the Riesz map is the inner product of
-#   the regularization term on the control m, plus lower-order terms that make it positive definite:
-#       (u, v)_R = beta [ regularization_form(phi(u), phi(v)) + w (phi(u), phi(v)) / L^2
-#                         + (u, v) / L^4 (curl only) ],
-#   with L = |Omega|^(1/3), and phi(u) = u (CG and BDM) or curl u (curl).
-#   curl: the (u, v) / L^4 term only fixes the gradient part of A, which J and the gradient do not
-#     see. The map is of 4th order in A (grad curl A): LU only, ~15 min and 12 GB at 0.4 mm, too
-#     much at 0.2 mm.
-#   BDM: the map acts on m, not on phi = P m (P: the divergence-free projection above). Seen from
-#     phi, it is then P R^-1 P, not the exact inverse R_0^-1 of R on divergence-free fields. By
-#     Cauchy-Schwarz P R^-1 P >= R_0^-1, but the other bound grows like 1/h: the eigenvalues of
-#     (P R^-1 P) R_0 are in [1, 5.7] at 0.4 mm and [1, 12.2] at 0.2 mm (w = 100). (Likely cause: P
-#     adds tangential jumps, which the 10/h jump term punishes.) So this map is not fully mesh
-#     independent, but far closer than l2 (scipy). It is of 2nd order, so CG + BoomerAMG solves it
-#     (--riesz-solver amg): 28 iterations and 1 s at 0.4 mm, 50 and 25 s at 0.2 mm (one rank).
-#     (The curl form gives the same P R^-1 P with three 2nd-order solves, two of them curl curl +
-#     AMS, but at ~37 s per use at 0.4 mm.)
-#   lu: one LU factorization for the whole optimization. amg: CG to a tight tolerance, so that the
-#   map stays (nearly) the same linear operator, as L-BFGS needs.
+# Optimize with L-BFGS (moola) in the inner product of the regularization term on the control m,
+# as in invert_velocity.py:
+#     (u, v)_R = beta [ regularization_form(u, v) + w (u, v) / L^2 ],      w = 1e2, L = |Omega|^(1/3).
+# The map is of 2nd order and elliptic, so CG + BoomerAMG solves it on fine meshes. CG runs to a
+# tight tolerance, so that the map stays (nearly) the same linear operator, as L-BFGS needs.
+# Open: the map is not fully mesh independent (seen from phi = P m it is P R^-1 P), and at 0.2 mm
+# one use costs ~23 s on 3 ranks, so there scipy's cheaper iterations still won in wall time
+# (experiments_ran.md).
 # ---------------------------------------------------------------------------------------------
-m_opt = dolfinx_adjoint.Function(M, name="m_opt")
+w = 1e2
+u_, v_ = ufl.TrialFunction(M), ufl.TestFunction(M)
+R_matrix = dolfinx.fem.petsc.assemble_matrix(
+    dolfinx.fem.form(args.beta * (regularization_form(u_, v_) + w * ufl.inner(u_, v_) / L**2 * ufl.dx))
+)
+R_matrix.assemble()
+R_solver = PETSc.KSP().create(comm)
+R_solver.setOperators(R_matrix)
+R_solver.setErrorIfNotConverged(True)
+R_solver.setType("cg")
+R_solver.setTolerances(rtol=1e-8, max_it=1000)
+R_solver.getPC().setType("hypre")
+t_start = time.perf_counter()
+R_solver.setUp()
+log(f"Riesz map (CG + BoomerAMG): {M.dofmap.index_map.size_global} dofs, "
+    f"set up in {time.perf_counter() - t_start:.1f} s")  # fmt: skip
+
 log(f"J(phi=0) = {float(J):.4e}  (misfit {float(misfit):.4e})")
 t_start = time.perf_counter()
-
-if args.optimizer == "scipy":
-    # scipy sees the global dof vector: the owned values of all ranks, in rank order. Every rank
-    # holds a copy and runs the same iterations.
-    counts = comm.allgather(owned(m_opt).size)
-    start = sum(counts[: comm.rank])
-
-    def set_control(x):
-        owned(m_opt)[:] = x[start : start + counts[comm.rank]]
-        m_opt.x.scatter_forward()
-
-    def J_numpy(x):
-        set_control(x)
-        value = float(Jhat(m_opt))
-        log(f"  J = {value:.6e}  ({time.perf_counter() - t_start:.0f} s)")
-        return value
-
-    def dJ_numpy(x):
-        set_control(x)  # Jhat was just evaluated at x by scipy; derivative() reuses that forward state
-        return np.concatenate(comm.allgather(owned(Jhat.derivative())))
-
-    result = scipy.optimize.minimize(
-        J_numpy, np.zeros(sum(counts)), jac=dJ_numpy, method="L-BFGS-B",
-        options={"maxiter": args.maxiter, "gtol": 1e-8, "ftol": 1e-8},  # as compute_ocd_reduced.py
-    )  # fmt: skip
-    set_control(result.x)
-    n_iterations = result.nit
-    converged = result.status == 0
-    log(f"L-BFGS-B: {result.message}")
-else:
-    import moola
-    from moola.adaptors import DolfinxPrimalVector
-
-    riesz_map = None  # moola's own L2 or H1 map
-    if args.inner_product == "regularization":
-        u_, v_ = ufl.TrialFunction(M), ufl.TestFunction(M)
-        velocity = ufl.curl if args.velocity_space == "curl" else (lambda f: f)
-        R = regularization_form(velocity(u_), velocity(v_))
-        R += args.riesz_weight * ufl.inner(velocity(u_), velocity(v_)) / L**2 * ufl.dx
-        if args.velocity_space == "curl":
-            R += ufl.inner(u_, v_) / L**4 * ufl.dx
-        R_matrix = dolfinx.fem.petsc.assemble_matrix(dolfinx.fem.form(args.beta * R))
-        R_matrix.assemble()
-        R_solver = PETSc.KSP().create(comm)
-        R_solver.setOperators(R_matrix)
-        R_solver.setErrorIfNotConverged(True)
-        if args.riesz_solver == "lu":
-            R_solver.setType("preonly")
-            R_solver.getPC().setType("lu")
-            R_solver.getPC().setFactorSolverType("mumps")
-        else:
-            R_solver.setType("cg")
-            R_solver.setTolerances(rtol=1e-8, max_it=1000)
-            R_solver.getPC().setType("hypre")
-        t_setup = time.perf_counter()
-        R_solver.setUp()
-        log(f"Riesz map ({args.riesz_solver}): {M.dofmap.index_map.size_global} dofs, "
-            f"set up in {time.perf_counter() - t_setup:.1f} s")  # fmt: skip
-
-        class RieszMap:  # the interface moola's DolfinxVector expects
-            def primal_map(self, x, b):  # x = R^-1 b
-                R_solver.solve(b.petsc_vec, x.petsc_vec)
-                x.scatter_forward()
-
-            def dual_map(self, x):  # R x
-                y = dolfinx.la.vector(M.dofmap.index_map, M.dofmap.index_map_bs)
-                R_matrix.mult(x.petsc_vec, y.petsc_vec)
-                y.scatter_forward()
-                return y
-
-        riesz_map = RieszMap()
-
-    # pyadjoint caches J and dJ by hash(control), and moola hashes a vector by its identity. Each
-    # line search starts from a copy of the current point, so without this J and dJ were computed
-    # again there: one extra forward and adjoint solve per iteration. Hash by value instead, on all
-    # ranks so that they all take the same branch. (On moola's class itself: its axpy needs both
-    # vectors to be of the same class, so a subclass does not work.)
-    def hash_by_value(vector):
-        digest = hashlib.blake2b(owned(vector.data).tobytes(), digest_size=16).digest()
-        return hash(tuple(comm.allgather(digest)))
-
-    DolfinxPrimalVector.__hash__ = hash_by_value
-
-    solution = moola.BFGS(
-        pyadjoint.MoolaOptimizationProblem(Jhat),
-        DolfinxPrimalVector(dolfinx_adjoint.Function(M), inner_product=args.inner_product, riesz_map=riesz_map),
-        options={"maxiter": args.maxiter, "jtol": 0, "rjtol": 0, "gtol": 0, "rgtol": 0, "mem_lim": 10, "display": 2},
-    ).solve()
-    m_opt.x.array[:] = solution["control"].data.x.array
-    n_iterations = solution["iteration"]
-    converged = n_iterations < args.maxiter
-
+m_opt, n_iterations = minimize(Jhat, M, R_matrix, R_solver, args.maxiter)
+converged = n_iterations < args.maxiter
 t_opt = time.perf_counter() - t_start
 
 # ---------------------------------------------------------------------------------------------
 # Evaluation against the reference velocity, on the whole brain and where the tracer is
 # ---------------------------------------------------------------------------------------------
 with pyadjoint.stop_annotating():
-    log(f"\n{args.optimizer} L-BFGS: {n_iterations} iterations, {t_opt:.1f} s")
+    log(f"\nmoola L-BFGS: {n_iterations} iterations, {t_opt:.1f} s")
 
     def relative_misfit():  # of the c(t2) from the last tape replay
         return norm(owned(c.block_variable.saved_output) - owned(c_obs[args.t2])) / norm(owned(c_obs[args.t2]))
@@ -447,21 +271,14 @@ with pyadjoint.stop_annotating():
         f"at phi_true {misfit_true:.3e} (model error: the discrepancy principle aims for this)")  # fmt: skip
     c_opt = dolfinx.fem.Function(V, name="c_opt")  # c(t2) at m_opt
     c_opt.x.array[:] = c.block_variable.saved_output.x.array
-    if args.velocity_space == "CG":
-        phi_opt = m_opt
-    elif args.velocity_space == "curl":  # curl of NCE_k lies in NCF_k: the interpolation is exact
-        phi_opt = dolfinx.fem.Function(dolfinx.fem.functionspace(mesh, ("RTCF", args.curl_degree)), name="phi_opt")
-        points = phi_opt.function_space.element.interpolation_points
-        phi_opt.interpolate(dolfinx.fem.Expression(ufl.curl(m_opt), points))
-    else:
-        phi_opt = projected.block_variable.saved_output.sub(0).collapse()
+    phi_opt = projected.block_variable.saved_output.sub(0).collapse()
     phi_opt_Q1 = dolfinx.fem.Function(Q, name="phi_opt")  # for pictures only
     phi_opt_Q1.interpolate(phi_opt)
     n_factorizations = PETSc.Log.Event("MatLUFactorNum").getPerfInfo()["count"]
-    log(f"LU factorizations: {n_factorizations} ({args.n_steps} steps per solve, reuse={not args.no_lu_reuse})")
+    log(f"LU factorizations: {n_factorizations} ({args.n_steps} steps per solve)")
 
     # For ParaView (VTXWriter): fields in discontinuous Q1. A BDM_1 field on hexahedra is not exactly
-    # in DG Q1 (nor is NCF_2), so this is an interpolation, for viewing only. Velocities in um/s.
+    # in DG Q1, so this is an interpolation, for viewing only. Velocities in um/s.
     um_per_s = 1e3 / 60  # mm/min -> um/s
     args.output.mkdir(parents=True, exist_ok=True)
     DG_vector = dolfinx.fem.functionspace(mesh, ("Discontinuous Lagrange", 1, (3,)))

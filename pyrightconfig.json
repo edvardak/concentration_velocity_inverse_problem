@@ -3,6 +3,7 @@
   "venvPath": ".pixi/envs",
   "venv": "default",
   "stubPath": "typings",
+  "extraPaths": ["src"],
   "exclude": [".pixi", "results", "data", "note"],
   "ignore": ["literature/validate_against_braintransport.py"],
 

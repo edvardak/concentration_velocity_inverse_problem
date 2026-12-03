@@ -23,7 +23,7 @@ basedpyright = ">=1.40.2,<2"
 OMP_NUM_THREADS = "1"
 OPENBLAS_NUM_THREADS = "1"
 
-# Only needed for --optimizer moola. Moola has no recent PyPI release, so pin a git commit.
+# moola: the L-BFGS of the main method (src/common.py). No recent PyPI release, so pin a git commit.
 [pypi-dependencies]
 moola = { git = "https://github.com/funsim/moola.git", rev = "bc21812cf186880443376f0146053d91147c5200" }
 # Only needed for literature/check_original_tau.py and literature/pi_groups.py (dimensional analysis).

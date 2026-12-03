@@ -1,5 +1,7 @@
 # `make lint`. Lines up to 120: the forms follow the paper's equations and read better unwrapped.
 line-length = 120
+# src/common.py is imported by the scripts in src/ as a first-party module
+src = ["src"]
 
 [lint]
 select = ["E", "F", "W", "I", "UP", "B", "RUF"]

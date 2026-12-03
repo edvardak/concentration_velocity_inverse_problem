@@ -4,287 +4,172 @@
 \usepackage{amsmath,booktabs,graphicx,siunitx,microtype,hyperref}
 \emergencystretch=3em
 
-\title{Velocity from tracer concentration: status}
+\title{Velocity from tracer concentration: the method}
 \author{}
 \date{3 December 2026}
+
+\input{figures/c2v_numbers.tex}
 
 \begin{document}
 \maketitle
 
-\section{Aim and method}
-We port the velocity inversion of Vinje et al.\ (2023, \emph{Fluids Barriers CNS} 20:62) from legacy
-FEniCS/dolfin-adjoint to DOLFINx/dolfinx-adjoint, check it against the original code, and apply it to
-the 3D C2V\_brain dataset, which has a known reference velocity, to compare with rOMT and MR-AIV.
-Given scans $c_\text{obs}(t_1)$ and $c_\text{obs}(t_2)$, find $\varphi$ minimizing
+This note describes the method we recommend, as implemented in \texttt{src/invert\_velocity.py} (a
+synthetic 2D test case) and \texttt{src/invert\_velocity\_c2v.py} (the 3D C2V\_brain data). It starts from
+the velocity inversion of Vinje et al.\ (2023, \emph{Fluids Barriers CNS} 20:62) and changes three of its
+choices. Each change was tested against the paper's choice; those comparisons, and the runs behind them,
+are in \texttt{experiments\_ran.md} and in the earlier note at git tag \texttt{experiments-2026-12}.
+
+\section{Problem}
+Given the tracer concentration at two times, $c_\text{obs}(t_1)$ and $c_\text{obs}(t_2)$, find the velocity
+$\varphi$ that minimizes
 \[
-  J(\varphi) = \tfrac12 \|c_\varphi(t_2) - c_\text{obs}(t_2)\|^2_{L^2} + \tfrac12 \beta\, R(\varphi),
+  J(\varphi) = \tfrac12 \|c_\varphi(t_2) - c_\text{obs}(t_2)\|^2_{L^2} + \tfrac12 \beta\, |\varphi|^2_{H^1},
 \]
-where $c_\varphi$ solves $\partial_t c - \nabla\cdot(D\nabla c) + \nabla\cdot(c\,\varphi) = 0$, with
-$c(t_1) = c_\text{obs}(t_1)$ and $c = c_\text{obs}$ on $\partial\Omega$, linear in time between scans.
-Two changes from the paper, both selectable by flags:
-\begin{itemize}
-  \item \textbf{Velocity in $\mathrm{BDM}_1$, exactly divergence-free}, as the incompressible flows of the
-        methods we compare with. The optimizer controls $m \in \mathrm{BDM}_1$; $\varphi$ is its projection
-        onto divergence-free fields (a mixed $\mathrm{BDM}_1\times\mathrm{DG}_0$ solve). Since
-        $\nabla\cdot\mathrm{BDM}_1 \subset \mathrm{DG}_0$, $\nabla\cdot\varphi = 0$ in every cell
-        ($\|\nabla\cdot\varphi\| \approx 10^{-14}$). The projection matrix is constant: one LU factorization
-        serves the whole optimization. The paper: vector $P_1$, not divergence-free.
+where $c_\varphi$ solves the advection--diffusion equation
+\[
+  \partial_t c - \nabla\cdot(D\nabla c) + \nabla\cdot(c\,\varphi) = 0 \quad\text{in } \Omega\times(t_1, t_2],
+  \qquad c(t_1) = c_\text{obs}(t_1), \qquad c = c_\text{obs} \text{ on } \partial\Omega,
+\]
+with the boundary values linear in time between the observations. $D$ is known (from DTI in the paper,
+a constant in C2V).
 
-        \emph{Without the projection} (\texttt{--velocity-space curl}): the discrete de~Rham
-        complex $P_2 \xrightarrow{\operatorname{curl}} \mathrm{BDM}_1 \xrightarrow{\nabla\cdot} \mathrm{DG}_0$
-        is exact on the square, so the divergence-free fields of $\mathrm{BDM}_1$ are exactly
-        $\varphi = \operatorname{curl}\psi = (\partial_y\psi, -\partial_x\psi)$ with a stream function
-        $\psi \in P_2$. The control is $\psi$; $\varphi$ is a UFL expression of it, with no solve. It is the same
-        velocity space as with the projection, so the same minimizer. $\psi + \text{const}$ gives the same
-        $\varphi$; $J$ and its gradient do not see that direction. In 3D we use the complex of degree 2 on hexahedra,
-        $Q_2 \to \mathrm{NCE}_2 \to \mathrm{NCF}_2 \to \mathrm{DG}_1$: $\varphi = \operatorname{curl}A$ with a
-        vector potential $A \in \mathrm{NCE}_2$. This is not the space of $\mathrm{BDM}_1$. The $L^2$ error of
-        the reference velocity at \SI{0.4}{mm} in each space: $0.20$ (divergence-free $\mathrm{BDM}_1$, 60k dofs),
-        $0.46$ ($\operatorname{curl}\mathrm{NCE}_1$, 22k), $0.16$ ($\operatorname{curl}\mathrm{NCE}_2$, 160k).
-        The C2V mesh has one cavity, but the flux of $\varphi_\text{true}$ through it is $0.3\,\%$ of the total,
-        so the missing harmonic field does not matter.
-  \item \textbf{Regularization by the $H^1$ seminorm}
-        $R(\varphi) = |\varphi|^2_{H^1} = \sum_K \|\nabla\varphi\|^2_{L^2(K)} + \sum_F \tfrac{10}{h_F}\|[\![\varphi]\!]\|^2_{L^2(F)}$
-        (broken gradient plus a jump penalty, since $\mathrm{BDM}_1$ is only normal-continuous). The paper uses
-        the full norm $\|\varphi\|^2_{L^2} + \|\nabla\varphi\|^2_{L^2}$, whose $L^2$ part pulls the speed towards
-        zero (Section~\ref{sec:synthetic}).
-\end{itemize}
-Discretization: $P_1$/$Q_1$ for $c$, backward Euler with 16 steps (the paper: one step), L-BFGS-B
-(scipy) run until it converges (the paper: 80 iterations).
-Choice of $\beta$: Morozov's discrepancy principle. The relative misfit should reach the noise level
-(synthetic), or the model error, i.e.\ the misfit of the reference velocity (C2V, whose clean data have no noise).
-
-\section{Implementation and verification}
-\begin{itemize}
-  \item Scripts: \texttt{src/invert\_velocity.py} (synthetic 2D), \texttt{src/invert\_velocity\_c2v.py} (C2V\_brain),
-        \texttt{src/make\_c2v\_mesh.py} (voxels to a hexahedral mesh, VTKHDF). Single scripts, no classes.
-        Environment: pixi (DOLFINx is not on PyPI).
-  \item The transport matrix is the same at every time step, so one LU factorization serves all steps of a
-        forward solve, and one of the transpose all steps of the adjoint: 49 instead of 456 factorizations in a
-        20-iteration test, with identical results.
-  \item Taylor tests of the gradient: rate $2.000$ (both scripts, both regularizations, BDM and $P_1$; and
-        $\varphi = \operatorname{curl}\psi$ in 2D, with $\|\nabla\cdot\varphi\| \approx 10^{-16}$).
-        Results identical on 1, 2 and 3 MPI ranks.
-  \item The original \texttt{compute\_ocd\_reduced} (FEniCS 2019, unchanged) and the port in the paper's setup
-        ($P_1$, full $H^1$, $\beta = 10^{-4}$, one step, 80 iterations), same mesh and data:
-        $J(0) = 2.00759899$ and $J(\varphi_\text{opt}) = 5.31322204\times10^{-3}$ in both; the velocities differ
-        by $2\times10^{-10}$ (relative).
-  \item pyadjoint keeps $J$ and its gradient for the last control and finds it by \texttt{hash}. moola hashes a
-        vector by its identity, and each line search starts from a copy of the current point, so $J$ and the
-        gradient were computed again there: one extra forward and adjoint solve per iteration. The scripts hash
-        by value. The iterates are the same, with half the solves (2D, 200 iterations: 434 instead of 828 LU
-        factorizations).
-  \item A bug in dolfinx-adjoint~0.4.1: a Dirichlet value is copied when the boundary condition is created,
-        so later updates never reach the solve. The scripts build a new boundary condition at each step.
-\end{itemize}
-
-\section{Findings in the original code (braintransport)}
+\section{Method}
 \begin{enumerate}
-  \item \textbf{$\tau$ drops whole days}: \texttt{dt.seconds/3600} uses \texttt{timedelta.seconds}. For
-        subjects 172, 191, 205 and 228, $t_2 - t_1 = 24.06$, $24.32$, $25.05$, $27.45$\,h, but
-        $\tau = 0.06$, $0.32$, $1.05$, $3.45$\,h is used. They are the 4 fastest of 21 subjects. The first three
-        are excluded in the plotting script; 228 is not, and its \SI{8.39}{\micro\metre\per\minute} is the top of the
-        paper's range. Without 228 the sleep comparison stays significant ($p = 0.0057 \to 0.0065$).
-  \item \textbf{$D^*$ in \si{mm^2/s} with time in hours} in the velocity inversion: diffusion is
-        $3600\times$ too weak (shown with ufl-units).
-  \item \textbf{One time step over $\tau$}: at the true velocity the time-stepping error alone is $0.40$
-        (relative), $15\times$ a $1\,\%$ noise level; 16 steps give $0.0016$.
-  \item The scalar-$D$ branch of \texttt{diffusion()} raises \texttt{UnboundLocalError}. The $\alpha$/$r$ fits are
-        not affected by items 1--3.
+  \item \textbf{A divergence-free velocity.} The optimizer controls $m \in \mathrm{BDM}_1$ (normal component
+        continuous between cells). The velocity is its projection onto divergence-free fields: find
+        $(\varphi, p) \in \mathrm{BDM}_1 \times \mathrm{DG}_0$ with
+        \[
+          (\varphi, w) - (p, \nabla\cdot w) = (m, w), \qquad (\nabla\cdot\varphi, q) = 0
+          \qquad \text{for all } (w, q).
+        \]
+        Since $\nabla\cdot\mathrm{BDM}_1 \subset \mathrm{DG}_0$, $\nabla\cdot\varphi = 0$ in every cell
+        ($\|\nabla\cdot\varphi\| \approx 10^{-14}$). The matrix does not depend on $m$: one LU factorization
+        serves the whole optimization. (On hexahedra, $\mathrm{BDM}_1$ needs the DPC/Legendre variant.)
+  \item \textbf{The $H^1$ seminorm} as regularization, with a penalty on the jumps between cells (a
+        $\mathrm{BDM}_1$ field can jump in its tangential component):
+        \[
+          |\varphi|^2_{H^1} = \sum_K \|\nabla\varphi\|^2_{L^2(K)} + \sum_F \frac{10}{h_F}\|[\![\varphi]\!]\|^2_{L^2(F)}.
+        \]
+        It penalizes variation only, not size, so it does not pull the speed towards zero.
+  \item \textbf{L-BFGS in the inner product of the regularization.} L-BFGS turns the gradient (a covector)
+        into a search direction through an inner product, the Riesz map. We use
+        \[
+          (u, v)_R = \beta\,\bigl[\, R(u, v) + \tfrac{w}{L^2}\,(u, v) \,\bigr], \qquad w = 10^2,
+        \]
+        on the control $m$, where $R(\cdot,\cdot)$ is the bilinear form of $|\cdot|^2_{H^1}$ above and $L$ is
+        the length of the domain ($L = |\Omega|^{1/3}$ in 3D). It matches the Hessian of $J$ at high
+        frequencies, where the misfit is weak; the $L^2$ term stands in for the misfit's Hessian at low
+        frequencies and makes the map positive definite. The optimizer is moola's L-BFGS (it rescales the
+        initial Hessian after the first step, so only the ratio of the two terms counts). Applying the map
+        is one solve with an elliptic, 2nd-order matrix: LU in 2D, CG with BoomerAMG in 3D.
+  \item \textbf{Time stepping}: backward Euler, 16 steps over $(t_1, t_2]$, $P_1$/$Q_1$ for $c$. The
+        transport matrix is the same at every step, so one LU factorization serves all steps of a forward
+        solve, and one of its transpose all steps of the adjoint solve. The gradient comes from
+        dolfinx-adjoint.
+  \item \textbf{Choice of $\beta$}: the discrepancy principle. The relative misfit
+        $\|c_\varphi(t_2) - c_\text{obs}(t_2)\| / \|c_\text{obs}(t_2)\|$ should reach the noise level
+        (synthetic data), or the model error, i.e.\ the misfit of the reference velocity (C2V, whose clean data
+        have no noise). Both scripts print this target.
 \end{enumerate}
-Reproduce with \texttt{literature/check\_original\_tau.py} and \texttt{literature/validate\_against\_braintransport.py}.
 
-\section{Synthetic 2D study}\label{sec:synthetic}
-Square of side \SI{40}{mm}, $\tau = 18$\,h, true velocity a divergence-free cellular flow (mean
-\SI{2.82}{\micro\metre\per\minute}). The data are computed on a $192\times192$ grid with 72 time steps,
-interpolated to the inversion grid, plus $1\,\%$ Gaussian noise. \emph{error}:
-$\|\varphi - \varphi_\text{true}\|/\|\varphi_\text{true}\|$; \emph{speed}: mean $|\varphi|$ in
-\si{\micro\metre\per\minute}; \emph{misfit}: $\|c_\varphi(t_2) - c_\text{obs}(t_2)\|/\|c_\text{obs}(t_2)\|$;
-\emph{its}: L-BFGS iterations ($^\dagger$: stopped at 1000, not converged).
-
-\paragraph{Full norm vs.\ seminorm} ($48\times48$):
+\paragraph{Against the paper's choices} (details in \texttt{experiments\_ran.md}):
 \begin{center}
 \small
-\input{figures/synthetic_norm_table.tex}
+\begin{tabular}{p{2.6cm}p{3.6cm}p{3.6cm}p{5.2cm}}
+\toprule
+ & paper & here & effect (synthetic 2D) \\
+\midrule
+velocity & vector $P_1$ & divergence-free $\mathrm{BDM}_1$ & incompressible, as the flows of the methods we compare with \\
+regularization & $\|\varphi\|^2_{L^2} + \|\nabla\varphi\|^2_{L^2}$ & $|\varphi|^2_{H^1}$ (seminorm) & error $0.19$ instead of $\geq 0.62$; the full norm pulls the speed down \\
+optimizer & scipy L-BFGS-B (Euclidean on the dofs) & L-BFGS in $(\cdot,\cdot)_R$ & about 55 iterations on every grid, instead of $244 \to 450 \to 864$ \\
+time steps & 1 & 16 & one step alone gives a time error of $0.40$ \\
+\bottomrule
+\end{tabular}
 \end{center}
-With the full norm the error does not go below $0.62$ for any $\beta$, and the speed falls as $\beta$ grows
-($2.30 \to 1.28$): in mm, $|\nabla\varphi|^2 \approx (\pi/\SI{40}{mm})^2|\varphi|^2$ for this flow, so the
-$L^2$ part dominates and acts as a penalty on speed. The seminorm gives errors of $0.19$--$0.28$ and nearly
-the true speed. The full-norm runs converge in about 100--175 iterations, so more iterations do not help;
-the paper's 80 are close to that.
 
-\paragraph{$\beta$ and grid} (seminorm). \emph{noise}: the misfit of the noise-free data, which the
-discrepancy principle aims for.
-\begin{center}
-\small
-\input{figures/synthetic_beta_grid_table.tex}
-\end{center}
+\section{Verification}
 \begin{itemize}
-  \item \textbf{Grid:} $48\times48$ and $96\times96$ give the same error for each $\beta$; only $24\times24$
-        with small $\beta$ is worse.
-  \item \textbf{$\beta$:} the error stays within $0.19$--$0.40$ over two decades; the discrepancy principle
-        points to $\beta$ between $10^{-2}$ and $10^{-1}$.
-  \item \textbf{scipy's optimizer is not mesh independent:} $244 \to 450 \to 864$ iterations at
-        $\beta = 10^{-2}$. scipy's L-BFGS works in the Euclidean inner product of the dof vector.
+  \item Taylor tests of the gradient: rate $2.000$ in 2D and 3D. Results agree on 1, 2 and 3 MPI ranks.
+  \item Keeping the LU factors gives the same results as refactorizing at every step (49 instead of 456
+        factorizations in a 20-iteration test).
+  \item The paper's method is ported unchanged in \texttt{src/invert\_velocity\_paper.py}. With one time step
+        it reproduces the original code (braintransport, FEniCS 2019) on the same mesh and data:
+        $J(0) = 2.00759899$ and $J(\varphi_\text{opt}) = 5.31322204\times10^{-3}$ in both; the velocities
+        differ by $2\times10^{-10}$ (relative).
+  \item Errors found in the original code, fixed in that script: $\tau = t_2 - t_1$ drops whole days
+        (\texttt{timedelta.seconds}; 4 of 21 subjects, among them the fastest velocity in the paper's range),
+        $D^*$ is in \si{mm^2/s} while time is in hours (diffusion $3600\times$ too weak), and one time step over
+        $\tau$. Reproduce with \texttt{literature/check\_original\_tau.py}.
 \end{itemize}
 
-\paragraph{Optimizer} ($\beta = 10^{-2}$). L-BFGS turns the gradient (a covector) into a search direction
-through an inner product, the Riesz map. Four choices: scipy (Euclidean on the dofs of $m$, BDM); moola
-with its built-in $H^1$ map on $m$ (BDM, \texttt{--optimizer moola --inner-product H1}); moola on
-$\varphi = \operatorname{curl}\psi$ with the regularization's own inner product pulled back to $\psi$
-(\texttt{--velocity-space curl --inner-product regularization}):
-\[
-  (u, v)_R = \beta\,\bigl[\, R\bigl(\operatorname{curl}u, \operatorname{curl}v\bigr)
-             + \tfrac{w}{L^2}\,(\operatorname{curl}u, \operatorname{curl}v) + \tfrac{1}{L^4}\,(u, v) \,\bigr],
-\]
-where $R(\cdot,\cdot)$ is the bilinear form of $|\varphi|^2_{H^1}$, jump term included. It matches the Hessian
-of $J$ at high frequencies, where the misfit is weak. The $L^2$ term (weight $w$) stands in for the misfit's
-Hessian at low frequencies; the last term only fixes the constant in $\psi$. moola rescales its initial
-Hessian after the first step, so only the ratio of the terms counts. The map is factorized once.
-Fourth, as a control: BDM with the same inner product on $m$, $K' = \beta\,[R + \tfrac{w}{L^2}(\cdot,\cdot)]$
-(\texttt{--inner-product regularization}; no $1/L^4$ term). Seen from $\varphi = Pm$ ($P$: the $L^2$ projection
-onto divergence-free fields) this map is $P K'^{-1} P$, not the inverse of $K'$ on divergence-free fields.
-Iterations until $J$ is within $0.1\,\%$ of scipy's converged value, and the velocity error:
+\section{Results}
+\paragraph{Synthetic 2D test case} (\texttt{make test}). Square of side \SI{40}{mm}, $\tau = 18$\,h, a
+divergence-free cellular flow as true velocity (mean \SI{2.82}{\micro\metre\per\minute}). The data are
+computed on a finer grid ($192\times192$, 72 steps), interpolated, plus $1\,\%$ Gaussian noise;
+$\beta = 10^{-2}$, 200 iterations. \emph{error}: $\|\varphi - \varphi_\text{true}\|/\|\varphi_\text{true}\|$;
+speeds in \si{\micro\metre\per\minute}; \emph{noise}: the misfit of the noise-free data, the target.
 \begin{center}
 \small
-\input{figures/synthetic_optimizer_table.tex}
+\input{figures/test_table.tex}
 \end{center}
-moola's built-in $H^1$ map needs $4$--$5\times$ fewer iterations than scipy, but the count still grows
-with the mesh: it acts on $m$, not on $\varphi$, so its search directions have parts that the projection
-removes, and it leaves out the jump term. With the pulled-back map on $\psi$ the count no longer grows
-with the mesh ($56$, $58$, $51$), and an iteration is cheaper (no projection, no new factorization of the
-Riesz map at each call). The curl runs reach scipy's $J^*$ to four digits and the same velocity error: the
-same space and the same minimizer, as the de~Rham argument says. The control, BDM with the map on $m$, also
-does not grow with the mesh ($57$, $53$, $53$) and gives the same $J^*$ and error. So the gain comes from the
-Riesz map, not from the curl parametrization. The weight $w$, as $(J - J^*)/J^*$ after
-$k$ iterations ($J^*$: scipy's converged value):
-\begin{center}
-\small
-\input{figures/synthetic_riesz_weight_table.tex}
-\end{center}
-$w = 10^2$ is best, and the default. A small $w$ makes the first steps too long at low frequencies; a large
-$w$ turns the map into the $L^2$ inner product, and the count grows with the mesh again.
+The number of iterations does not grow with the grid, the misfit is at the noise level, and the speed is
+close to the true one (Figure~\ref{fig:test}).
 
 \begin{figure}[ht]
   \centering
-  \includegraphics[width=0.95\textwidth]{figures/synthetic_beta_grid.pdf}
-  \caption{Synthetic: $|\varphi|$ with arrows. Left: true velocity. Rows: $\beta$. Columns: inversion grid.}
+  \includegraphics[width=\textwidth]{figures/test_velocity.pdf}
+  \caption{Synthetic test case: $|\varphi|$ with arrows, true and recovered on each grid.}
+  \label{fig:test}
 \end{figure}
 
-\section{C2V\_brain (3D)}
-\paragraph{Data.} A rodent-sized brain on a \SI{0.1}{mm} voxel grid (503,175 voxels), 91 concentration
-snapshots (taken as minutes), constant $D = \SI{2.4e-10}{m^2/s}$, and a reference velocity: $|u|$ has median
-$0.81$, mean $3.4$ and maximum \SI{526}{\micro\metre\per\second}, so a few fast channels near the sources
-dominate. \texttt{src/make\_c2v\_mesh.py} puts one $Q_1$ vertex at each voxel centre (474k hexahedra), so the
-data need no interpolation; \texttt{--stride} 2 or 4 gives \SI{0.2}{mm} or \SI{0.4}{mm} meshes. The inversion
-uses $t_1 = 5$, $t_2 = 30$\,min, 16 steps, and boundary values from the snapshots.
-
-\paragraph{Model check.} With the reference velocity (projected to divergence-free $\mathrm{BDM}_1$) the
-forward model misses $c_\text{obs}(t_2)$ by $7.8\,\%$ on the \SI{0.4}{mm} mesh and $4.7\,\%$ on the
-\SI{0.2}{mm} mesh (with $\varphi = 0$: $52\,\%$ and $65\,\%$). This model error is the misfit the discrepancy
-principle should aim for: the data have no noise.
-
-\paragraph{$\beta$ sweep at \SI{0.4}{mm}} (6k hexahedra, 60k BDM dofs; $\overline{\cos}$: mean cosine of
-the angle between $\varphi$ and $\varphi_\text{true}$; mean speeds in \si{\micro\metre\per\second}. On this
-mesh the reference velocity is sampled at every 4th voxel per axis, so its mean is $2.80$, not $3.4$):
+\paragraph{C2V\_brain} (\texttt{make c2v}). A rodent-sized brain on a \SI{0.1}{mm} voxel grid, 91 concentration
+snapshots, constant $D = \SI{2.4e-10}{m^2/s}$, and a reference velocity. \texttt{src/make\_c2v\_mesh.py} puts one
+$Q_1$ vertex at each voxel centre (or at every 2nd or 4th voxel per axis: \SI{0.2}{mm}, \SI{0.4}{mm}), so the data
+need no interpolation. We use $t_1 = 5$, $t_2 = 30$\,min and boundary values from the snapshots. At
+\SI{0.4}{mm} (6k hexahedra, 60k $\mathrm{BDM}_1$ dofs) the model error is \cvMisfitTrue{} (with
+$\varphi = 0$: $0.52$), which the discrepancy principle reaches at $\beta \approx 10$. With $\beta = 10$ and
+\cvIts{} iterations (\cvTime\,min on 2 cores; $J$ within $0.1\,\%$ of its final value after \cvItsClose{}),
+the misfit is \cvMisfit{} and $J = 49.56$, the value scipy's L-BFGS-B reaches when converged (after
+285 iterations in the Euclidean inner product). Against the reference velocity ($\overline{\cos}$: mean cosine of the angle;
+speeds in \si{\micro\metre\per\second}; \emph{tracer present}: where $c_\text{obs}$ exceeds $1\,\%$ of its
+maximum at some time):
 \begin{center}
 \small
-\input{figures/c2v_stride4_table.tex}
+\input{figures/c2v_table.tex}
 \end{center}
-\begin{itemize}
-  \item \textbf{The discrepancy principle picks $\beta \approx 10$}: there the misfit equals the model error.
-        Smaller $\beta$ fits the discretization error of the coarse mesh (misfit down to $0.003$) and makes the
-        direction worse ($\overline{\cos}$ $0.61 \to 0.38$).
-  \item \textbf{The $L^2$ error is $0.87$--$0.95$ for all $\beta$.} Figure~\ref{fig:c2v}: the fast regions (lower
-        right, the inflow on the left, around the ventricles) are in the right places, but peaks near
-        \SI{100}{\micro\metre\per\second} come out near 10. One \SI{0.4}{mm} cell spans 4 voxels, and the few fast
-        voxels dominate the $L^2$ norm. The mean speed is $60$--$75\,\%$ of the true one.
-  \item \textbf{Cost:} at \SI{0.4}{mm} one run is about 4--10\,s per evaluation on one core (depending on the
-        load), and 300--1000 iterations. At \SI{0.2}{mm} (56k hexahedra, 522k BDM dofs), about 12\,s per evaluation
-        on 4 cores alone, 32\,s with two 3-rank runs at once. MPICH ranks poll and keep about 2 cores each busy. At \SI{0.1}{mm} the LU factorization of the projection
-        ($\approx 4.3$M dofs) will not fit in 48\,GB. The curl form (a potential in $\mathrm{NCE}_1$) has no
-        projection.
-\end{itemize}
+The recovered speed is smooth (Figure~\ref{fig:c2v}): it does not resolve the fast channels of the
+reference velocity, whose peaks near \SI{100}{\micro\metre\per\second} dominate the $L^2$ error (one \SI{0.4}{mm}
+cell spans 4 voxels). The mean speed is about $60\,\%$ of the true one; the direction is better than the size
+($\overline{\cos} = 0.61$).
 
 \begin{figure}[ht]
   \centering
-  \includegraphics[width=\textwidth]{figures/c2v_stride4_slices.pdf}
-  \caption{C2V at \SI{0.4}{mm}, a horizontal slice through the middle of the brain. Top: the data at $t_1$ and
-           $t_2$ (each on its own grey scale) and the reference speed. Below: the recovered speed per $\beta$.
-           Speed on a log scale.}
+  \includegraphics[width=\textwidth]{figures/c2v_slice.pdf}
+  \caption{C2V at \SI{0.4}{mm}, a horizontal slice through the middle of the brain: the data at $t_1$ and $t_2$
+           (each on its own grey scale), the reference speed and the recovered speed (log scale).}
   \label{fig:c2v}
 \end{figure}
 
-\paragraph{Optimizer in 3D} ($\beta = 10$). The 2D Riesz maps, carried over:
-\begin{itemize}
-  \item \textbf{curl}: $\varphi = \operatorname{curl}A$, $A \in \mathrm{NCE}_2$, the map pulled back to $A$
-        (plus $(A, B)/L^4$). It is 4th order in $A$: at \SI{0.4}{mm} its interior-facet term takes about 13\,min to
-        assemble and its LU 12\,GB. It will not fit at \SI{0.2}{mm}, and hypre's curl--curl solver (AMS) does not
-        fit a 4th-order operator.
-  \item \textbf{BDM, map on $m$}: $K'$ is 2nd order and elliptic. CG + BoomerAMG to $10^{-8}$: 28 iterations
-        (1\,s) at \SI{0.4}{mm}, 50 (25\,s, one rank) at \SI{0.2}{mm}. Relative to the ideal map
-        ($K'$ on divergence-free fields, inverted), the eigenvalues of $P K'^{-1} P$ lie in $[1, 5.7]$ at
-        \SI{0.4}{mm} and $[1, 12.2]$ at \SI{0.2}{mm} (Lanczos, LU). The lower bound $1$ is exact; the upper grows like
-        $1/h$, likely from the tangential jumps that $P$ adds and the $10/h$ term weights. So this map is not
-        mesh independent.
-  \item The ideal map in three 2nd-order solves (curl--curl with AMS, a $K'$ solve constrained to
-        divergence-free fields, a lift) is correct to $0.2$--$0.5\,\%$, but the constrained solve needed 1170
-        MINRES iterations (BoomerAMG and a pressure mass matrix): about 4\,min per use, 3 uses per iteration.
-\end{itemize}
-Steps until $J \le q\,J^*$, with $J^*$ the lowest $J$ of scipy on that mesh. A step is one scipy evaluation
-(one forward and one adjoint solve) or one moola iteration (about $1.04$ evaluations plus 3 uses of the Riesz
-map). At \SI{0.2}{mm} scipy was stopped after 549 evaluations, $J$ still falling by about $10^{-4}$ per
-evaluation, so $J^*$ there is not converged. $^\dagger$: stopped, not converged.
-\begin{center}
-\small
-\input{figures/c2v_optimizer_table.tex}
-\end{center}
-\begin{itemize}
-  \item \textbf{\SI{0.4}{mm}:} both Riesz maps need fewer steps ($1.01\,J^*$ after 60 and 89 against 109). The curl
-        run reaches a lower $J$ ($0.977\,J^*$): its space is richer. Its 38\,s per step were measured before
-        the line-search fix above. BDM + AMG is the fastest: $1.01\,J^*$ after about 670\,s, scipy after 1280\,s.
-  \item \textbf{\SI{0.2}{mm}:} the BDM map still saves steps at first ($1.1\,J^*$ after 120 against 201), but its tail
-        is slow ($1.064\,J^*$ after 200), as the wider spread of eigenvalues suggests. And a step costs 106\,s
-        against 32\,s: one use of the map costs about 23\,s on 3 ranks, no less than on one. In wall time scipy
-        wins: $1.1\,J^*$ after 1.8\,h against 3.5\,h. This map is not yet good enough for \SI{0.1}{mm}.
-  \item All runs give the same velocity: error $0.95$, $\overline{\cos}$ $0.57$--$0.61$, speed
-        $1.58$--$1.65$\,\si{\micro\metre\per\second}. At \SI{0.2}{mm}, $\beta = 10$ gives the misfit $0.078$ against
-        the model error $0.047$: it over-smooths there, and the \SI{0.2}{mm} $\beta$ sweep is still to do.
-\end{itemize}
-
-\paragraph{Péclet numbers} (\texttt{literature/pi\_groups.py}). C2V: $UL/D = 34$--$143$ for the median to mean speed,
-cell Péclet number $Uh/D = 0.3$--$1.4$ at \SI{0.1}{mm} and $4\times$ that at \SI{0.4}{mm}. Transport is
-advection-dominated, and plain Galerkin (ours and the paper's) may oscillate where $Uh/(2D) > 1$.
-
-\section{Next steps}
+\section{Open problems}
 \begin{enumerate}
-  \item \textbf{A Riesz map that is cheap at fine meshes} (this decides the cost of the \SI{0.1}{mm} runs). First
-        find where the 23\,s per use go at \SI{0.2}{mm}; then try a loose CG tolerance or a single AMG V-cycle as
-        the map (moola does not need it exact). For a mesh-independent map: a better preconditioner for the
-        constrained solve (the $w/L^2$ mass term makes the pressure-mass Schur approximation poor), or a
-        gentler jump term.
-  \item \textbf{C2V at \SI{0.2}{mm}} with $\beta$ from the discrepancy principle (target misfit $0.047$; $\beta = 10$
-        gives $0.078$, so likely $\beta \approx 1$--$3$): overnight on this laptop, or on eX3. eX3 can run the whole sweep at once (single-node jobs, 128--384
-        cores per node); setting up the pixi environment there is about an hour.
-  \item \textbf{Agree on the metrics} with the rOMT and MR-AIV comparison. The $L^2$ error is dominated by
-        the few fast voxels; the angle, the error of $\log|\varphi|$, or errors per region may be fairer.
-  \item \textbf{Use more snapshots} in the misfit (C2V has 91). One image pair sees only
-        $\varphi\cdot\nabla c$, so $\varphi$ is not determined where $c$ is flat.
-  \item The noisy C2V variants (10\,\% Gaussian, outliers); stabilization (SUPG or upwind DG) if Galerkin
-        oscillates.
-  \item \textbf{Other rules for $\beta$} (future work; the discrepancy principle stays the main rule). The
-        generalized discrepancy principle (Tikhonov et al.) includes an operator error, $\|F(\varphi_\beta) -
-        c_\text{obs}\| \approx \delta + h\|\varphi_\beta\|$; it fits clean C2V, where only the mesh's model error
-        is present and we now use it as $\delta$ without a formal basis. Lepskii's balancing principle adapts to
-        the unknown smoothness but needs many solves. Rules without $\delta$, as checks: the L-curve (Hansen;
-        cheap, from the $\beta$ sweeps we have), quasi-optimality, and generalized cross-validation (the trace by
-        random probes with Gauss--Newton Hessian products through the adjoint). Bayesian: $\beta = \sigma^2/\gamma^2$
-        (noise over prior variance) by maximizing the marginal likelihood, with a low-rank Hessian for the
-        log-determinant (Bui-Thanh, Ghattas et al., 2013); this also gives uncertainty estimates. Theory for the
-        nonlinear case: Engl, Hanke and Neubauer (1996, ch.~10--11). None of these helps for the outlier variant
-        while the misfit is $L^2$.
-  \item Report the dolfinx-adjoint boundary-condition issue upstream, and the $\tau$ and units findings to the
-        authors.
+  \item \textbf{A cheaper Riesz map at fine meshes.} At \SI{0.2}{mm} one use of the map (CG + BoomerAMG) costs
+        about 23\,s on 3 ranks, and an iteration uses it 3 times, so an iteration cost about 3 times a forward and
+        adjoint solve. L-BFGS in the Euclidean inner product needs more but cheaper iterations, and was about
+        3 times faster in wall time there. Seen from $\varphi$ the map is $P K^{-1} P$ ($P$: the
+        projection), not exactly the inverse of $K$ on divergence-free fields, and the gap grows like $1/h$.
+        Next: a loose CG tolerance or a single V-cycle as the map; for an exact map, a good preconditioner
+        for the constrained solve.
+  \item \textbf{$\beta$ at \SI{0.2}{mm}}: the model error there is $0.047$; $\beta = 10$ gives $0.078$.
+  \item \textbf{The error measure}, to agree on with the other methods: the $L^2$ error is dominated by a few
+        fast voxels; the angle, the error of $\log|\varphi|$, or errors per region may be fairer.
+  \item \textbf{More snapshots} in the misfit (C2V has 91): one image pair sees only $\varphi\cdot\nabla c$.
+  \item \textbf{Noisy data}: with $10\,\%$ Gaussian noise the method works as on clean data; with $1\,\%$
+        outliers the $L^2$ misfit fits the outliers, so a robust misfit (Huber or $L^1$) is needed.
+  \item \textbf{\SI{0.1}{mm}} (4.3M dofs in the projection): on eX3.
+  \item \textbf{Other rules for $\beta$}, as checks (the discrepancy principle stays the main rule): the
+        generalized discrepancy principle (it includes the model error, as clean C2V has), Lepskii's
+        balancing principle, the L-curve, generalized cross-validation, and the marginal likelihood with a
+        low-rank Hessian (Bui-Thanh, Ghattas et al., 2013), which also gives uncertainty estimates.
 \end{enumerate}
 
 \end{document}

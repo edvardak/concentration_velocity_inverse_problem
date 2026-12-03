@@ -1,11 +1,11 @@
-"""Run the original velocity inversion on the synthetic case of src/invert_velocity.py, and compare.
+"""Run the original velocity inversion on the synthetic case of src/invert_velocity_paper.py, and compare.
 
 The original is compute_ocd_reduced() from braintransport/optimal_velocity/compute_ocd_reduced.py
 (legacy FEniCS 2019 + dolfin-adjoint), imported and called unchanged. It takes one backward Euler
 step over tau, so the port is run with --n-steps 1 for the comparison:
 
-    pixi run python src/invert_velocity.py --velocity-space CG --regularization H1 --beta 1e-4 --n-steps 1 \
-        --maxiter 80 --export results/validation/synthetic_1step.npz
+    pixi run python src/invert_velocity_paper.py --n-steps 1 --maxiter 80 \
+        --output results/validation/synthetic_1step --export results/validation/synthetic_1step.npz
     pixi run -e legacy python literature/validate_against_braintransport.py path/to/braintransport \
         results/validation/synthetic_1step.npz
 
@@ -25,7 +25,7 @@ from dolfin import FunctionSpace, MeshFunction, Point, VectorFunctionSpace, asse
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("braintransport", type=pathlib.Path, help="path to a clone of bzapf/braintransport")
-parser.add_argument("export", type=pathlib.Path, help=".npz written by src/invert_velocity.py --export")
+parser.add_argument("export", type=pathlib.Path, help=".npz written by src/invert_velocity_paper.py --export")
 args = parser.parse_args()
 
 sys.path.insert(0, str(args.braintransport / "optimal_velocity"))
@@ -34,7 +34,7 @@ from dolfin_adjoint import Function, RectangleMesh  # noqa: E402  (the original 
 
 port = np.load(args.export)
 assert int(port["n_steps"]) == 1, "the original takes one time step: export with --n-steps 1"
-assert str(port["velocity_space"]) == "CG", "the original uses vector P1: export with --velocity-space CG"
+assert str(port["velocity_space"]) == "CG", "the original uses vector P1: export from src/invert_velocity_paper.py"
 L, n = float(port["L"]), int(port["cells"])
 
 # ---------------------------------------------------------------------------------------------
