@@ -23,6 +23,8 @@ CSV_outlier = $(C2V_DATA)/$(C2V_STEM)_outlier_Noisy1_seed42.csv
 MESH_clean = $(CSV_clean:.csv=_stride4.vtkhdf)
 MESH_gaussian = $(CSV_gaussian:.csv=_stride4.vtkhdf)
 MESH_outlier = $(CSV_outlier:.csv=_stride4.vtkhdf)
+# 0.2 mm mesh (clean data only)
+MESH_clean_02 = $(CSV_clean:.csv=_stride2.vtkhdf)
 
 # The runs in note/note.pdf (src/make_figures.py reads them)
 GRIDS = 24 48 96
@@ -31,6 +33,7 @@ BETA_GRID = $(foreach n,$(GRIDS),$(foreach b,$(BETAS),results/synthetic/beta_gri
 FULL_H1 = $(foreach b,1e-4 1e-3 1e-2,results/synthetic/full_H1/n48_beta$(b).npz)
 MOOLA = $(foreach n,$(GRIDS),results/synthetic/moola/n$(n)_beta1e-2.npz)
 CURL = $(foreach n,$(GRIDS),results/synthetic/curl/n$(n)_beta1e-2.npz)
+BDM_RIESZ = $(foreach n,$(GRIDS),results/synthetic/bdm_riesz/n$(n)_beta1e-2.npz)
 RIESZ_WEIGHTS = 1e0 1e2 1e4 1e6
 RIESZ = $(foreach n,24 96,$(foreach w,$(RIESZ_WEIGHTS),results/synthetic/riesz_weight/n$(n)_w$(w).npz))
 C2V_BETAS = 1e-3 1e-2 1e-1 1e0 3e0 1e1
@@ -43,13 +46,16 @@ beta = $(word 2,$(subst _beta, ,$(1)))
 w_cells = $(word 1,$(subst _w, ,$(1)))
 weight = $(word 2,$(subst _w, ,$(1)))
 
-.PHONY: help install synthetic c2v c2v-noisy figures note taylor check-forward validate check-tau pi-groups lint clean
+.PHONY: help install synthetic c2v c2v-noisy c2v-curl c2v-bdm-riesz c2v-02 figures note taylor check-forward validate check-tau pi-groups lint clean
 
 help:
 	@echo "make install        pixi environment"
 	@echo "make synthetic      synthetic 2D runs of the note (results/synthetic/)"
 	@echo "make c2v            C2V beta sweep at 0.4 mm, clean data (results/c2v/clean/); NP=<ranks> per run"
 	@echo "make c2v-noisy      the same on the two noisy variants (results/c2v/{gaussian,outlier}/)"
+	@echo "make c2v-curl       C2V 0.4 mm, clean, beta 10: phi = curl A with the regularization's Riesz map"
+	@echo "make c2v-bdm-riesz  the same with BDM and the map on m, solved by AMG"
+	@echo "make c2v-02         C2V 0.2 mm, beta 10: scipy against BDM + AMG map (NP=3)"
 	@echo "make figures        tables and figures of the note, from the runs"
 	@echo "make note           note/note.pdf (makes the runs and figures first if missing)"
 	@echo "make taylor         Taylor test of the gradient (synthetic, quick)"
@@ -66,7 +72,7 @@ install:
 	pixi install
 
 # --- Synthetic 2D (src/invert_velocity.py) ---------------------------------------------------------
-synthetic: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(CURL) $(RIESZ)
+synthetic: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(CURL) $(BDM_RIESZ) $(RIESZ)
 
 results/synthetic/beta_grid/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
@@ -88,6 +94,13 @@ results/synthetic/moola/n%.npz: | src/invert_velocity.py
 results/synthetic/curl/n%.npz: | src/invert_velocity.py
 	@mkdir -p $(@D)
 	$(PYTHON) src/invert_velocity.py --velocity-space curl --optimizer moola --inner-product regularization \
+		--maxiter 200 --cells $(call cells,$*) --beta $(call beta,$*) \
+		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
+
+# Control: BDM (phi = P m) with the same Riesz map on m, not on phi
+results/synthetic/bdm_riesz/n%.npz: | src/invert_velocity.py
+	@mkdir -p $(@D)
+	$(PYTHON) src/invert_velocity.py --velocity-space BDM --optimizer moola --inner-product regularization \
 		--maxiter 200 --cells $(call cells,$*) --beta $(call beta,$*) \
 		--output $(basename $@) --export $@ > $(basename $@).log 2>&1
 
@@ -116,6 +129,31 @@ results/c2v/gaussian/stride4/beta%/slice.npz: | $(MESH_gaussian) src/invert_velo
 results/c2v/outlier/stride4/beta%/slice.npz: | $(MESH_outlier) src/invert_velocity_c2v.py
 	$(call c2v_run,$(MESH_outlier))
 
+# phi = curl A (A in NCE_2), moola with the regularization's inner product as Riesz map, 100 iterations
+c2v-curl: results/c2v/clean/stride4_curl/beta1e1/slice.npz
+results/c2v/clean/stride4_curl/beta%/slice.npz: | $(MESH_clean) src/invert_velocity_c2v.py
+	mkdir -p $(@D) && pixi run mpirun -n $(NP) python src/invert_velocity_c2v.py --data $(MESH_clean) --beta $* \
+		--velocity-space curl --optimizer moola --inner-product regularization --maxiter 100 \
+		--output $(@D) > $(@D).log 2>&1
+
+# BDM with the regularization's Riesz map on m, solved by CG + BoomerAMG (scales to fine meshes)
+c2v-bdm-riesz: results/c2v/clean/stride4_bdm_riesz/beta1e1/slice.npz
+results/c2v/clean/stride4_bdm_riesz/beta%/slice.npz: | $(MESH_clean) src/invert_velocity_c2v.py
+	mkdir -p $(@D) && pixi run mpirun -n $(NP) python src/invert_velocity_c2v.py --data $(MESH_clean) --beta $* \
+		--optimizer moola --inner-product regularization --riesz-solver amg --maxiter 100 \
+		--output $(@D) > $(@D).log 2>&1
+
+# 0.2 mm, beta 10 (as 0.4 mm; the discrepancy principle wants less: reference misfit 0.047):
+# scipy + BDM against moola + BDM with the AMG Riesz map. Each MPI rank keeps ~2 cores busy (MPI
+# polling), so keep 2 x NP x (runs at once) below the core count: make -j 2 NP=3 c2v-02 on 15 cores.
+c2v-02: results/c2v/clean/stride2/beta1e1/slice.npz results/c2v/clean/stride2_bdm_riesz/beta1e1/slice.npz
+results/c2v/clean/stride2/beta%/slice.npz: | $(MESH_clean_02) src/invert_velocity_c2v.py
+	$(call c2v_run,$(MESH_clean_02))
+results/c2v/clean/stride2_bdm_riesz/beta%/slice.npz: | $(MESH_clean_02) src/invert_velocity_c2v.py
+	mkdir -p $(@D) && pixi run mpirun -n $(NP) python src/invert_velocity_c2v.py --data $(MESH_clean_02) --beta $* \
+		--optimizer moola --inner-product regularization --riesz-solver amg --maxiter 200 \
+		--output $(@D) > $(@D).log 2>&1
+
 VARIANT ?= clean
 check-forward: | $(MESH_$(VARIANT))
 	$(PYTHON) src/invert_velocity_c2v.py --data $(MESH_$(VARIANT)) --check-forward
@@ -137,7 +175,10 @@ $(CSV_gaussian) $(CSV_outlier): | $(CSV_clean)
 	test -f $@
 
 # --- Note --------------------------------------------------------------------------------------------
-figures: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(CURL) $(RIESZ) $(call c2v_runs,clean)
+# The 3D optimizer runs (c2v-curl, c2v-bdm-riesz, c2v-02). The 0.2 mm scipy run is not listed: it was
+# stopped by hand after 550 evaluations (5 h), and make_figures.py reads only its log.
+C2V_OPTIMIZER = $(foreach d,stride4_curl stride4_bdm_riesz stride2_bdm_riesz,results/c2v/clean/$(d)/beta1e1/slice.npz)
+figures: $(BETA_GRID) $(FULL_H1) $(MOOLA) $(CURL) $(BDM_RIESZ) $(RIESZ) $(call c2v_runs,clean) $(C2V_OPTIMIZER)
 	$(PYTHON) src/make_figures.py
 
 note: figures

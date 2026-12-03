@@ -1,0 +1,14 @@
+\begin{tabular}{llrrrrrrrr}
+\toprule
+ & & \multicolumn{4}{c}{steps to $J \le$} & & & & \\
+\cmidrule(lr){3-6}
+mesh & optimizer, map & $1.2\,J^*$ & $1.1\,J^*$ & $1.05\,J^*$ & $1.01\,J^*$ & steps & s/step & $J_\text{end}/J^*$ & error \\
+\midrule
+\SI{0.4}{mm} & scipy, BDM & 44 & 57 & 70 & 109 & 292 & 10 & 1.000 & 0.953 \\
+\SI{0.4}{mm} & moola, curl, $R$ (LU) & 36 & 45 & 51 & 60 & 100$^\dagger$ & 38 & 0.977 & 0.952 \\
+\SI{0.4}{mm} & moola, BDM, $R$ (AMG) & 38 & 47 & 56 & 89 & 100$^\dagger$ & 8 & 1.005 & 0.952 \\
+\midrule
+\SI{0.2}{mm} & scipy, BDM & 95 & 201 & 268 & 346 & 549$^\dagger$ & 32 & 1.000 & -- \\
+\SI{0.2}{mm} & moola, BDM, $R$ (AMG) & 69 & 120 & $>200$ & $>200$ & 200$^\dagger$ & 106 & 1.064 & 0.951 \\
+\bottomrule
+\end{tabular}

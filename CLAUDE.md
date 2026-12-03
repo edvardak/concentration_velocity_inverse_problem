@@ -38,9 +38,8 @@ C2V_brain synthetic data (github.com/Vaezi92/C2V_brain) for a head-to-head compa
 - moola Riesz maps: moola's own `RieszMap` refactorizes its matrix on every call, so
   `--inner-product regularization` uses our own map with one LU. moola rescales its initial Hessian
   after the first step, so only the ratio of the map's terms counts. The H1 seminorm is singular
-  (constant phi), so the map needs the L2 term w (phi, phi)/L^2 (`--riesz-weight`). The script refuses
-  `--inner-product regularization` with BDM: there the control is m, but the regularization acts on
-  phi = P m.
+  (constant phi), so the map needs the L2 term w (phi, phi)/L^2 (`--riesz-weight`). With BDM the map acts on the
+  control m, not on phi = P m (seen from phi: P K'^-1 P; see the 2026-12-02 handover).
 
 ## State (see note/note.pdf, "Next steps")
 
@@ -51,10 +50,9 @@ C2V_brain synthetic data (github.com/Vaezi92/C2V_brain) for a head-to-head compa
   best and the default). 56, 58, 51 iterations on 24, 48, 96 (scipy: 244, 450, 864); same J* and
   error as BDM. Runs: `make synthetic` targets CURL (200 its) and RIESZ (w sweep, 40 its). In the
   note's optimizer table this method is the column "curl, R" (easy to miss; a clearer label is
-  still to do). Next: the 3D version, A in NCE_1 -> phi in NCF_1 (RT_1), Riesz map solved with
-  hypre AMS (example: github.com/jpdean/maxwell, solver.py).
+  still to do). The 3D version is in progress: see "Handover (2026-11-27)" at the end.
   - Proposed, not yet approved: two control runs (~4 min each) to show if the gain comes from the
-    parametrization or from the Riesz map: BDM + seminorm map on m (needs the BDM refusal lifted),
+    parametrization or from the Riesz map: BDM + seminorm map on m (refusal lifted 2026-12-02),
     and curl + moola's built-in H1 map on psi.
 - C2V noisy variants at 0.4 mm (2026-11-25), used without denoising as the comparison asks. Only 4 of
   the 12 `c2v-noisy` runs were made: gaussian beta 1e1, 3e1 (3e1 is not in C2V_BETAS) and outlier
@@ -75,3 +73,92 @@ C2V_brain synthetic data (github.com/Vaezi92/C2V_brain) for a head-to-head compa
 ssh alias `ex3` (srl-login1.ex3.simula.no), `module load slurm/21.08.8`. `genoaxq`: one node with 384
 cores, often idle. No pixi or git-lfs installed there yet; the repository has no git remote, so copy
 it (and `data/C2V_brain/`) with rsync. The lock file already covers linux-64.
+
+## Handover (2026-11-27): curl form in 3D
+
+Uncommitted: `src/invert_velocity_c2v.py`, `Makefile`, `README.md` (`make lint` passes).
+
+- Done in `invert_velocity_c2v.py`: `--velocity-space curl` (phi = curl A, A in NCE_k, phi in NCF_k,
+  `--curl-degree`, default 2), `--inner-product regularization` and `--riesz-weight` (as in 2D, with
+  L = |Omega|^(1/3) = 7.3 mm), and the reference A_true = L2 projection of phi_true onto curls (for
+  J(phi_true) and the target misfit). `make c2v-curl` runs 0.4 mm, beta 10, 100 moola iterations.
+- Why degree 2: L2 error of the reference velocity in each space at 0.4 mm: div-free BDM_1 0.20
+  (60k dofs), curl NCE_1 0.46 (22k), curl NCE_2 0.16 (160k). Misfit at the reference: 0.082 (BDM 0.078).
+- Topology: the 0.4 mm mesh is connected and has one cavity (19 mm^2, likely the ventricles). Its
+  net flux of phi_true is 0.3 % of the total |u.n|, so the missing harmonic field does not matter.
+- Taylor test (curl + regularization map): rate 2.00.
+- Run `results/c2v/clean/stride4_curl/beta1e1` (log beside it), 63 min: J 48.42 (BDM scipy 49.56),
+  misfit 0.0764 (target 0.0815), error 0.952, cos 0.61, speed 1.58 um/s: the same as BDM (0.953,
+  0.61, 1.65). Not converged at 100 its (dJ ~ 0.01/it).
+- Speed at 0.4 mm: fewer iterations (J = 50 after 60 its; scipy ~110) but NOT faster, because
+  (a) moola's strong-Wolfe line search uses ~2 forward+adjoint solves per iteration (411 LUs for 100
+  its; scipy 591 for 285 its): measured in solves the two are equal up to J = 50; (b) the Riesz map
+  costs ~15 min of setup and 12 GB.
+- The Riesz map problem: pulled back to A it is 4th order (grad curl A + jumps); its interior-facet
+  term on NCE_2 (108x108 tensors) takes ~13 min to assemble and the MUMPS LU 12 GB at 0.4 mm. It
+  will not fit at 0.2 mm. AMS does not fit a 4th-order operator. C^T K C with
+  `dolfinx.fem.petsc.discrete_curl` (checked exact) assembles fast (K on RTCF_2: 20 s) but has
+  305 M nonzeros: no help for LU.
+- The three-solve map proposed here was built and tested (2026-12-02, below): too slow.
+
+## Handover (2026-12-02): moola solves, scalable Riesz map
+
+Uncommitted, on top of the above: both inversion scripts (`make lint` passes). Prototypes and logs
+in the session scratchpad only (not kept).
+
+- moola's 2 solves per iteration: pyadjoint caches J and dJ by hash(control), moola hashes by object
+  identity, and each line search starts from a copy of the current point, so J and dJ there were
+  computed again. Fix in both scripts: `DolfinxPrimalVector.__hash__` hashes the values (allgather,
+  so all ranks agree). A subclass does not work (moola's axpy checks the exact class). Checked in 2D
+  (curl, 24, 10 its): iterates identical to the old run, ~2 LUs per iteration instead of ~4. The 2D
+  iteration table is not affected; times and LU counts in old logs are.
+- hypre AMS from petsc4py: `setHYPRESetInterpolations(dim, None, None, Pi, None)` segfaults; pass
+  the x, y, z parts of Pi too. Then AMS works for NCE_1..3 (12, 13, 20 CG its on a cube).
+- Three-solve map (curl-curl + AMS, constrained K' solve, lift), 0.4 mm: symmetric, positive,
+  within 0.2-0.5 % of R^-1 (gauge eps and the cavity), but the constrained (Stokes/Brinkman-like)
+  solve needed 1170 MINRES its with BoomerAMG + pressure mass: ~4 min per use. Dropping the div
+  constraint in step 2 gives P K'^-1 P (P: L2 projection onto div-free); ~37 s per use (AMS on
+  NCE_2: 33 its, 13 s per solve). Too slow either way (3 uses per iteration).
+- P K'^-1 P is exactly the metric of BDM + the regularization map on the control m (phi = P m),
+  which needs one 2nd-order K' solve. Eigenvalues of (P K'^-1 P) R_0 on div-free fields (LU,
+  random right side): [1, 5.7] at 0.4 mm, [1, 12.2] at 0.2 mm. The lower bound 1 is exact
+  (Cauchy-Schwarz); the upper grows ~1/h, so NOT fully mesh independent. CG + BoomerAMG on K' to
+  1e-8: 28 its / 1 s at 0.4 mm, 50 its / 25 s at 0.2 mm (one rank; tuned HMIS/ext+i: 67 its, 17 s).
+  The 0.2 mm spectrum test took 70 min and 14.5 GB (LU of K' and of the projection).
+- Done in code: BDM refusal lifted in both scripts (`--inner-product regularization` with BDM uses
+  the map on m); `invert_velocity_c2v.py --riesz-solver lu|amg` (amg: CG + BoomerAMG, rtol 1e-8;
+  refused for curl). Smoke-tested in 2D only (BDM, 3 its); the 3D smoke test was not run (needs a
+  go-ahead).
+- Runs (approved 2026-12-02; Makefile: BDM_RIESZ in `synthetic`, `make c2v-bdm-riesz`):
+  - 2D BDM + map on m, 200 its: iterations to 1.001 J* = 57, 53, 53 on 24, 48, 96 (curl R 56, 58,
+    51; moola H1 67, 96, 195); same J* and error as curl. So in 2D the gain comes from the Riesz
+    map, not from the curl parametrization. 52, 66, 121 s (old curl logs 211-263 s: half of that
+    is the cache fix, 434 vs 828 LUs; the other 2x not yet explained, maybe load from make -j).
+  - 3D 0.4 mm, beta 10, BDM + map (amg), 100 its: 755 s, 215 LUs (7.5 s/it). J 49.80 (scipy BDM
+    converged 49.56; curl R 48.42 in its richer space), misfit 0.0776 (target 0.0779), error
+    0.952, cos 0.61, speed 1.59 um/s: the same as the other runs. J <= 60/55/52/50 at it 37/46/56/91
+    (scipy BDM: eval 41/55/71/112; curl R 34/44/51/60). Fast start, slow tail (kappa ~ 1/h?).
+    Time to J <= 50: ~690 s vs scipy ~1130 s.
+  - 2D "too fast" question: quiet machine, curl 30.0 s (428 LUs), BDM 31.6 s (434 LUs). The old
+    211-263 s were load from parallel runs.
+  - 0.2 mm (stride2): 55593 hexes, 522012 BDM dofs, projection ~36-46 s, forward 6 s (NP=4 alone).
+    Reference misfit 0.047 (phi = 0: 0.652), so beta 10 over-smooths here; a beta sweep is needed
+    (likely beta ~ 1-3).
+  - MPICH ranks spin at ~2 cores each: keep 2 x NP x (runs at once) below 15 cores. NP=4 x 2 runs
+    made the forward 33 s instead of 6 s; `make -j 2 NP=3 c2v-02` gives 12 s.
+  - `make -j 2 NP=3 c2v-02` (beta 10). scipy stopped by hand at 550 evals (4.9 h, J 78.44, still
+    falling ~1e-4/eval; no final metrics). moola + AMG map, 200 its: 21239 s (laptop slept in
+    between; perf_counter skips sleep), 415 LUs, J 83.44 (not converged), misfit 0.0783 (target
+    0.047), error 0.951, cos 0.57, speed 1.58 um/s. J <= 150/120/100/90/86/84 at it
+    14/30/59/90/123/163 (scipy eval 27/44/74/130/212/242). Per iteration the map still helps
+    (~0.7x), but in time moola is ~2.7x SLOWER: ~106 s/it vs scipy ~33 s/eval, so one AMG map use
+    costs ~23 s on 3 loaded ranks (25 s serial alone): no parallel gain. To do: time one map use.
+  - moola prints its iteration lines on every rank (3 copies in the log; set display only on rank
+    0). The MPI_Finalize error at the end of that log is from the network change at sleep/wake.
+- In the note (2026-12-03): the BDM, R column in the 2D optimizer table, the 3D optimizer paragraph and
+  table (`c2v_optimizer_table.tex`, 0.4 and 0.2 mm), the moola hash fix, the curl form in 3D, and
+  new next steps. `make figures` now needs the 3D optimizer runs, and also reads the log of the
+  stopped 0.2 mm scipy run (not a make target). Noisy C2V results are still not in the note.
+- Open questions: does the 3D tail get worse at 0.2 mm (kappa 12 vs 5.7)? Yes, a bit. An exactly
+  mesh-independent map needs the constrained solve: a better Brinkman preconditioner (the w/L^2
+  mass term makes the pressure-mass Schur approximation poor), or a gentler jump term.

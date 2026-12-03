@@ -79,6 +79,9 @@ Single runs by hand:
         --data data/C2V_brain/Realistic_permeableTwoSource_noVent_structured_stride4.vtkhdf \
         --beta 10 --output results/c2v/clean/stride4/beta1e1
     pixi run python src/invert_velocity_c2v.py --data <...> --check-forward   # φ = 0 vs. the reference velocity
+    # The same with φ = curl A and the regularization's Riesz map
+    pixi run python src/invert_velocity_c2v.py --data <...> --velocity-space curl --optimizer moola \
+        --inner-product regularization --maxiter 100 --output results/c2v/clean/stride4_curl/beta1e1
 
 To view the `.bp` files in ParaView, open the `.bp` folder and choose the ADIOS2VTXReader.
 
@@ -90,7 +93,12 @@ To view the `.bp` files in ParaView, open the `.bp` folder and choose the ADIOS2
 - **The number of iterations grows with the mesh** (about ×2 per refinement with scipy's L-BFGS).
   This is the main cost. In 2D, `--velocity-space curl --optimizer moola --inner-product regularization`
   (velocity as the curl of a stream function, the regularization's inner product as Riesz map) keeps the
-  count flat; see the note. The 3D version is not done yet.
+  count flat; see the note. `invert_velocity_c2v.py` has the same options in 3D: φ = curl A with A in
+  Nédélec edge elements of degree 2 (`--curl-degree`; degree 1 is too coarse to represent the reference
+  velocity). `make c2v-curl` runs it at 0.4 mm. Its Riesz map uses one LU factorization, which will
+  not scale to 0.1 mm. The scalable option is BDM with the same map on the control m
+  (`--inner-product regularization --riesz-solver amg`): one 2nd-order solve per use, close to the
+  exact map but not fully mesh independent (see the comments in the script).
 - **One thread per process.** pixi sets `OMP_NUM_THREADS=1`. With threaded BLAS, several runs on
   one machine were 10× slower.
 - **dolfinx-adjoint 0.4.1** copies a Dirichlet value when the boundary condition is created. The

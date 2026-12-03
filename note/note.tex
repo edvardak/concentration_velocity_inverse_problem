@@ -6,7 +6,7 @@
 
 \title{Velocity from tracer concentration: status}
 \author{}
-\date{23 November 2026}
+\date{3 December 2026}
 
 \begin{document}
 \maketitle
@@ -30,15 +30,19 @@ Two changes from the paper, both selectable by flags:
         ($\|\nabla\cdot\varphi\| \approx 10^{-14}$). The projection matrix is constant: one LU factorization
         serves the whole optimization. The paper: vector $P_1$, not divergence-free.
 
-        \emph{Without the projection} (\texttt{--velocity-space curl}, 2D only so far): the discrete de~Rham
+        \emph{Without the projection} (\texttt{--velocity-space curl}): the discrete de~Rham
         complex $P_2 \xrightarrow{\operatorname{curl}} \mathrm{BDM}_1 \xrightarrow{\nabla\cdot} \mathrm{DG}_0$
         is exact on the square, so the divergence-free fields of $\mathrm{BDM}_1$ are exactly
         $\varphi = \operatorname{curl}\psi = (\partial_y\psi, -\partial_x\psi)$ with a stream function
         $\psi \in P_2$. The control is $\psi$; $\varphi$ is a UFL expression of it, with no solve. It is the same
         velocity space as with the projection, so the same minimizer. $\psi + \text{const}$ gives the same
-        $\varphi$; $J$ and its gradient do not see that direction. In 3D the same complex on hexahedra is
-        $Q_1 \to \mathrm{NCE}_1 \to \mathrm{NCF}_1\,(=\mathrm{RT}_1) \to \mathrm{DG}_0$, with a vector
-        potential in $\mathrm{NCE}_1$.
+        $\varphi$; $J$ and its gradient do not see that direction. In 3D we use the complex of degree 2 on hexahedra,
+        $Q_2 \to \mathrm{NCE}_2 \to \mathrm{NCF}_2 \to \mathrm{DG}_1$: $\varphi = \operatorname{curl}A$ with a
+        vector potential $A \in \mathrm{NCE}_2$. This is not the space of $\mathrm{BDM}_1$. The $L^2$ error of
+        the reference velocity at \SI{0.4}{mm} in each space: $0.20$ (divergence-free $\mathrm{BDM}_1$, 60k dofs),
+        $0.46$ ($\operatorname{curl}\mathrm{NCE}_1$, 22k), $0.16$ ($\operatorname{curl}\mathrm{NCE}_2$, 160k).
+        The C2V mesh has one cavity, but the flux of $\varphi_\text{true}$ through it is $0.3\,\%$ of the total,
+        so the missing harmonic field does not matter.
   \item \textbf{Regularization by the $H^1$ seminorm}
         $R(\varphi) = |\varphi|^2_{H^1} = \sum_K \|\nabla\varphi\|^2_{L^2(K)} + \sum_F \tfrac{10}{h_F}\|[\![\varphi]\!]\|^2_{L^2(F)}$
         (broken gradient plus a jump penalty, since $\mathrm{BDM}_1$ is only normal-continuous). The paper uses
@@ -65,6 +69,11 @@ Choice of $\beta$: Morozov's discrepancy principle. The relative misfit should r
         ($P_1$, full $H^1$, $\beta = 10^{-4}$, one step, 80 iterations), same mesh and data:
         $J(0) = 2.00759899$ and $J(\varphi_\text{opt}) = 5.31322204\times10^{-3}$ in both; the velocities differ
         by $2\times10^{-10}$ (relative).
+  \item pyadjoint keeps $J$ and its gradient for the last control and finds it by \texttt{hash}. moola hashes a
+        vector by its identity, and each line search starts from a copy of the current point, so $J$ and the
+        gradient were computed again there: one extra forward and adjoint solve per iteration. The scripts hash
+        by value. The iterates are the same, with half the solves (2D, 200 iterations: 434 instead of 828 LU
+        factorizations).
   \item A bug in dolfinx-adjoint~0.4.1: a Dirichlet value is copied when the boundary condition is created,
         so later updates never reach the solve. The scripts build a new boundary condition at each step.
 \end{itemize}
@@ -120,8 +129,8 @@ discrepancy principle aims for.
 \end{itemize}
 
 \paragraph{Optimizer} ($\beta = 10^{-2}$). L-BFGS turns the gradient (a covector) into a search direction
-through an inner product, the Riesz map. Three choices: scipy (Euclidean on the dofs of $m$, BDM); moola
-with its built-in $H^1$ map on $m$ (BDM, \texttt{--optimizer moola --inner-product H1}); and moola on
+through an inner product, the Riesz map. Four choices: scipy (Euclidean on the dofs of $m$, BDM); moola
+with its built-in $H^1$ map on $m$ (BDM, \texttt{--optimizer moola --inner-product H1}); moola on
 $\varphi = \operatorname{curl}\psi$ with the regularization's own inner product pulled back to $\psi$
 (\texttt{--velocity-space curl --inner-product regularization}):
 \[
@@ -132,6 +141,9 @@ where $R(\cdot,\cdot)$ is the bilinear form of $|\varphi|^2_{H^1}$, jump term in
 of $J$ at high frequencies, where the misfit is weak. The $L^2$ term (weight $w$) stands in for the misfit's
 Hessian at low frequencies; the last term only fixes the constant in $\psi$. moola rescales its initial
 Hessian after the first step, so only the ratio of the terms counts. The map is factorized once.
+Fourth, as a control: BDM with the same inner product on $m$, $K' = \beta\,[R + \tfrac{w}{L^2}(\cdot,\cdot)]$
+(\texttt{--inner-product regularization}; no $1/L^4$ term). Seen from $\varphi = Pm$ ($P$: the $L^2$ projection
+onto divergence-free fields) this map is $P K'^{-1} P$, not the inverse of $K'$ on divergence-free fields.
 Iterations until $J$ is within $0.1\,\%$ of scipy's converged value, and the velocity error:
 \begin{center}
 \small
@@ -142,7 +154,9 @@ with the mesh: it acts on $m$, not on $\varphi$, so its search directions have p
 removes, and it leaves out the jump term. With the pulled-back map on $\psi$ the count no longer grows
 with the mesh ($56$, $58$, $51$), and an iteration is cheaper (no projection, no new factorization of the
 Riesz map at each call). The curl runs reach scipy's $J^*$ to four digits and the same velocity error: the
-same space and the same minimizer, as the de~Rham argument says. The weight $w$, as $(J - J^*)/J^*$ after
+same space and the same minimizer, as the de~Rham argument says. The control, BDM with the map on $m$, also
+does not grow with the mesh ($57$, $53$, $53$) and gives the same $J^*$ and error. So the gain comes from the
+Riesz map, not from the curl parametrization. The weight $w$, as $(J - J^*)/J^*$ after
 $k$ iterations ($J^*$: scipy's converged value):
 \begin{center}
 \small
@@ -185,8 +199,9 @@ mesh the reference velocity is sampled at every 4th voxel per axis, so its mean 
         right, the inflow on the left, around the ventricles) are in the right places, but peaks near
         \SI{100}{\micro\metre\per\second} come out near 10. One \SI{0.4}{mm} cell spans 4 voxels, and the few fast
         voxels dominate the $L^2$ norm. The mean speed is $60$--$75\,\%$ of the true one.
-  \item \textbf{Cost:} at \SI{0.4}{mm} one run is about 4\,s per iteration on one core, and 300--1000 iterations.
-        At \SI{0.2}{mm}, 30--50\,s per iteration on 4 cores. At \SI{0.1}{mm} the LU factorization of the projection
+  \item \textbf{Cost:} at \SI{0.4}{mm} one run is about 4--10\,s per evaluation on one core (depending on the
+        load), and 300--1000 iterations. At \SI{0.2}{mm} (56k hexahedra, 522k BDM dofs), about 12\,s per evaluation
+        on 4 cores alone, 32\,s with two 3-rank runs at once. MPICH ranks poll and keep about 2 cores each busy. At \SI{0.1}{mm} the LU factorization of the projection
         ($\approx 4.3$M dofs) will not fit in 48\,GB. The curl form (a potential in $\mathrm{NCE}_1$) has no
         projection.
 \end{itemize}
@@ -200,21 +215,56 @@ mesh the reference velocity is sampled at every 4th voxel per axis, so its mean 
   \label{fig:c2v}
 \end{figure}
 
+\paragraph{Optimizer in 3D} ($\beta = 10$). The 2D Riesz maps, carried over:
+\begin{itemize}
+  \item \textbf{curl}: $\varphi = \operatorname{curl}A$, $A \in \mathrm{NCE}_2$, the map pulled back to $A$
+        (plus $(A, B)/L^4$). It is 4th order in $A$: at \SI{0.4}{mm} its interior-facet term takes about 13\,min to
+        assemble and its LU 12\,GB. It will not fit at \SI{0.2}{mm}, and hypre's curl--curl solver (AMS) does not
+        fit a 4th-order operator.
+  \item \textbf{BDM, map on $m$}: $K'$ is 2nd order and elliptic. CG + BoomerAMG to $10^{-8}$: 28 iterations
+        (1\,s) at \SI{0.4}{mm}, 50 (25\,s, one rank) at \SI{0.2}{mm}. Relative to the ideal map
+        ($K'$ on divergence-free fields, inverted), the eigenvalues of $P K'^{-1} P$ lie in $[1, 5.7]$ at
+        \SI{0.4}{mm} and $[1, 12.2]$ at \SI{0.2}{mm} (Lanczos, LU). The lower bound $1$ is exact; the upper grows like
+        $1/h$, likely from the tangential jumps that $P$ adds and the $10/h$ term weights. So this map is not
+        mesh independent.
+  \item The ideal map in three 2nd-order solves (curl--curl with AMS, a $K'$ solve constrained to
+        divergence-free fields, a lift) is correct to $0.2$--$0.5\,\%$, but the constrained solve needed 1170
+        MINRES iterations (BoomerAMG and a pressure mass matrix): about 4\,min per use, 3 uses per iteration.
+\end{itemize}
+Steps until $J \le q\,J^*$, with $J^*$ the lowest $J$ of scipy on that mesh. A step is one scipy evaluation
+(one forward and one adjoint solve) or one moola iteration (about $1.04$ evaluations plus 3 uses of the Riesz
+map). At \SI{0.2}{mm} scipy was stopped after 549 evaluations, $J$ still falling by about $10^{-4}$ per
+evaluation, so $J^*$ there is not converged. $^\dagger$: stopped, not converged.
+\begin{center}
+\small
+\input{figures/c2v_optimizer_table.tex}
+\end{center}
+\begin{itemize}
+  \item \textbf{\SI{0.4}{mm}:} both Riesz maps need fewer steps ($1.01\,J^*$ after 60 and 89 against 109). The curl
+        run reaches a lower $J$ ($0.977\,J^*$): its space is richer. Its 38\,s per step were measured before
+        the line-search fix above. BDM + AMG is the fastest: $1.01\,J^*$ after about 670\,s, scipy after 1280\,s.
+  \item \textbf{\SI{0.2}{mm}:} the BDM map still saves steps at first ($1.1\,J^*$ after 120 against 201), but its tail
+        is slow ($1.064\,J^*$ after 200), as the wider spread of eigenvalues suggests. And a step costs 106\,s
+        against 32\,s: one use of the map costs about 23\,s on 3 ranks, no less than on one. In wall time scipy
+        wins: $1.1\,J^*$ after 1.8\,h against 3.5\,h. This map is not yet good enough for \SI{0.1}{mm}.
+  \item All runs give the same velocity: error $0.95$, $\overline{\cos}$ $0.57$--$0.61$, speed
+        $1.58$--$1.65$\,\si{\micro\metre\per\second}. At \SI{0.2}{mm}, $\beta = 10$ gives the misfit $0.078$ against
+        the model error $0.047$: it over-smooths there, and the \SI{0.2}{mm} $\beta$ sweep is still to do.
+\end{itemize}
+
 \paragraph{Péclet numbers} (\texttt{literature/pi\_groups.py}). C2V: $UL/D = 34$--$143$ for the median to mean speed,
 cell Péclet number $Uh/D = 0.3$--$1.4$ at \SI{0.1}{mm} and $4\times$ that at \SI{0.4}{mm}. Transport is
 advection-dominated, and plain Galerkin (ours and the paper's) may oscillate where $Uh/(2D) > 1$.
 
 \section{Next steps}
 \begin{enumerate}
-  \item \textbf{The curl form in 3D.} $\varphi = \operatorname{curl}A$ with $A \in \mathrm{NCE}_1$ on the C2V
-        hexahedra, so $\varphi \in \mathrm{NCF}_1 = \mathrm{RT}_1$ ($\approx 1.4$M dofs at \SI{0.1}{mm}), and the
-        regularization's inner product as Riesz map. $A$ is fixed only up to gradients; the Riesz map needs a
-        small $L^2$ term in $A$, and with it, starting from $A = 0$, the iterates have no gradient part. The map
-        is a curl--curl problem: hypre AMS instead of LU at the fine meshes. This removes the projection and
-        decides the cost of every finer run. Check first that the \SI{0.4}{mm} results match those with
-        $\mathrm{BDM}_1$ (on hexahedra, $\mathrm{RT}_1$ and $\mathrm{BDM}_1$ are different spaces).
-  \item \textbf{C2V at \SI{0.2}{mm}} with $\beta$ from the discrepancy principle (target misfit $0.047$):
-        overnight on this laptop, or on eX3. eX3 can run the whole sweep at once (single-node jobs, 128--384
+  \item \textbf{A Riesz map that is cheap at fine meshes} (this decides the cost of the \SI{0.1}{mm} runs). First
+        find where the 23\,s per use go at \SI{0.2}{mm}; then try a loose CG tolerance or a single AMG V-cycle as
+        the map (moola does not need it exact). For a mesh-independent map: a better preconditioner for the
+        constrained solve (the $w/L^2$ mass term makes the pressure-mass Schur approximation poor), or a
+        gentler jump term.
+  \item \textbf{C2V at \SI{0.2}{mm}} with $\beta$ from the discrepancy principle (target misfit $0.047$; $\beta = 10$
+        gives $0.078$, so likely $\beta \approx 1$--$3$): overnight on this laptop, or on eX3. eX3 can run the whole sweep at once (single-node jobs, 128--384
         cores per node); setting up the pixi environment there is about an hour.
   \item \textbf{Agree on the metrics} with the rOMT and MR-AIV comparison. The $L^2$ error is dominated by
         the few fast voxels; the angle, the error of $\log|\varphi|$, or errors per region may be fairer.

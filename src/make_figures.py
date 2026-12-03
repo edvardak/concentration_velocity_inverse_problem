@@ -17,9 +17,16 @@ The same with the weight W of the Riesz map's L2 term, 40 iterations, N = 24, 96
     pixi run python src/invert_velocity.py --velocity-space curl --optimizer moola --inner-product regularization \
         --riesz-weight W --cells N --maxiter 40 --output results/synthetic/riesz_weight/nN_wW \
         --export results/synthetic/riesz_weight/nN_wW.npz
+Synthetic, BDM with the regularization's inner product on m as Riesz map, 200 iterations (results/synthetic/bdm_riesz):
+    pixi run python src/invert_velocity.py --velocity-space BDM --optimizer moola --inner-product regularization \
+        --cells N --maxiter 200 --output results/synthetic/bdm_riesz/nN_beta1e-2 \
+        --export results/synthetic/bdm_riesz/nN_beta1e-2.npz
 C2V_brain at 0.4 mm, clean data (results/c2v/clean/stride4):
     pixi run mpirun -n 2 python src/invert_velocity_c2v.py --data data/C2V_brain/<...>_stride4.vtkhdf --beta B \
         --output results/c2v/clean/stride4/betaB
+C2V_brain optimizers at beta = 10 (make c2v-curl c2v-bdm-riesz c2v-02; the commands are in the Makefile):
+    0.4 mm: scipy (above), curl + Riesz map (LU), BDM + Riesz map on m (AMG). 0.2 mm: scipy, BDM + map (AMG).
+    The 0.2 mm scipy run was stopped by hand after 550 evaluations: only its log is read.
 
 Run:  pixi run python src/make_figures.py
 """
@@ -100,12 +107,14 @@ lines += [r"\bottomrule", r"\end{tabular}"]
 (out / "synthetic_norm_table.tex").write_text("\n".join(lines) + "\n")
 
 # Optimizers: iterations until J is within 0.1 % of scipy's converged J (moola logs J per iteration).
-# BDM with scipy and with moola's H1 map; curl with the regularization's inner product as Riesz map.
+# BDM with scipy and with moola's H1 map; curl with the regularization's inner product as Riesz map;
+# BDM with that inner product on m (the control, not phi = P m).
 
 
 def J_history(log):
-    """J at iterations 0, 1, ... from a moola log"""
-    return [float(v) for _, v in re.findall(r"iteration = (\d+):\s*objective = ([0-9.eE+-]+)", log.read_text())]
+    """J at iterations 0, 1, ... from a moola log (with MPI each rank prints them: keep one copy)"""
+    found = dict(re.findall(r"iteration = (\d+):\s*objective = ([0-9.eE+-]+)", log.read_text()))
+    return [float(found[str(k)]) for k in range(len(found))]
 
 
 def iterations_to(history, J_target):
@@ -114,21 +123,22 @@ def iterations_to(history, J_target):
 
 
 J_star = {n: float(runs[n, "1e-2"]["J_opt"]) for n in grids}  # scipy, BDM, converged
-lines = [r"\begin{tabular}{lrrrrrr}", r"\toprule",
-         r" & \multicolumn{3}{c}{iterations} & \multicolumn{3}{c}{error} \\",
-         r"\cmidrule(lr){2-4} \cmidrule(lr){5-7}",
-         r"grid & scipy & moola $H^1$ & curl, $R$ & scipy & moola $H^1$ & curl, $R$ \\",
+lines = [r"\begin{tabular}{lrrrrrrrr}", r"\toprule",
+         r" & \multicolumn{4}{c}{iterations} & \multicolumn{4}{c}{error} \\",
+         r"\cmidrule(lr){2-5} \cmidrule(lr){6-9}",
+         r"grid & scipy & moola $H^1$ & curl, $R$ & BDM, $R$ & scipy & moola $H^1$ & curl, $R$ & BDM, $R$ \\",
          r"\midrule"]  # fmt: skip
+moola_folders = ("moola", "curl", "bdm_riesz")
 for n in grids:
     scipy_run = runs[n, "1e-2"]
-    moola_run, curl_run = (np.load(f"results/synthetic/{d}/n{n}_beta1e-2.npz") for d in ("moola", "curl"))
-    moola_its, curl_its = (
+    moola_runs = [np.load(f"results/synthetic/{d}/n{n}_beta1e-2.npz") for d in moola_folders]
+    moola_its = [
         iterations_to(J_history(pathlib.Path(f"results/synthetic/{d}/n{n}_beta1e-2.log")), 1.001 * J_star[n])
-        for d in ("moola", "curl")
-    )
-    lines.append(f"${n}\\times{n}$ & {its(scipy_run)} & {moola_its} & {curl_its} & "
-                 f"{float(scipy_run['velocity_error']):.3f} & {float(moola_run['velocity_error']):.3f} & "
-                 f"{float(curl_run['velocity_error']):.3f} \\\\")  # fmt: skip
+        for d in moola_folders
+    ]
+    errors = [f"{float(r['velocity_error']):.3f}" for r in [scipy_run, *moola_runs]]
+    lines.append(f"${n}\\times{n}$ & {its(scipy_run)} & " + " & ".join(moola_its) + " & " + " & ".join(errors)
+                 + r" \\")  # fmt: skip
 lines += [r"\bottomrule", r"\end{tabular}"]
 (out / "synthetic_optimizer_table.tex").write_text("\n".join(lines) + "\n")
 
@@ -195,6 +205,59 @@ for b, r in c2v.items():
 lines += [r"\midrule", rf"$\varphi_\text{{true}}$ & & {float(c2v[c2v_betas[0]]['misfit_true']):.3f} & & & \\",
           r"\bottomrule", r"\end{tabular}"]  # fmt: skip
 (out / "c2v_stride4_table.tex").write_text("\n".join(lines) + "\n")
+
+# Optimizers at beta = 10: steps until J is within 20, 10, 5, 1 % of J* (the lowest J of scipy + BDM on that
+# mesh). A step is one scipy evaluation (one forward and one adjoint solve) or one moola iteration (~1.04 of
+# them, plus 3 uses of the Riesz map). Time per step: wall time / steps (1 rank at 0.4 mm; 3 at 0.2 mm, two
+# runs at once).
+
+
+def scipy_history(log):
+    """J and wall time at each evaluation, from 'J = ... (t s)' in a scipy log; the first is J(phi=0)"""
+    found = re.findall(r"J = ([0-9.eE+-]+)\s+\((\d+) s\)", log.read_text())
+    return [float(J) for J, _ in found], float(found[-1][1])
+
+
+def moola_time(log):
+    return float(re.search(r"moola L-BFGS: \d+ iterations, ([0-9.]+) s", log.read_text()).group(1))
+
+
+optimizer_runs = [  # mesh, label, folder, optimizer
+    ("0.4", "scipy, BDM", "stride4", "scipy"),
+    ("0.4", "moola, curl, $R$ (LU)", "stride4_curl", "moola"),
+    ("0.4", "moola, BDM, $R$ (AMG)", "stride4_bdm_riesz", "moola"),
+    ("0.2", "scipy, BDM", "stride2", "scipy"),
+    ("0.2", "moola, BDM, $R$ (AMG)", "stride2_bdm_riesz", "moola"),
+]
+levels_J = [1.2, 1.1, 1.05, 1.01]
+histories, step_times = {}, {}
+for _, _, folder, optimizer in optimizer_runs:
+    log = pathlib.Path(f"results/c2v/clean/{folder}/beta1e1.log")
+    if optimizer == "scipy":
+        histories[folder], wall = scipy_history(log)
+    else:
+        histories[folder], wall = J_history(log), moola_time(log)
+    step_times[folder] = wall / (len(histories[folder]) - 1)
+J_best = {mesh: min(min(histories[f]) for m, _, f, o in optimizer_runs if m == mesh and o == "scipy")
+          for mesh in ("0.4", "0.2")}  # fmt: skip
+lines = [r"\begin{tabular}{llrrrrrrrr}", r"\toprule",
+         r" & & \multicolumn{4}{c}{steps to $J \le$} & & & & \\", r"\cmidrule(lr){3-6}",
+         r"mesh & optimizer, map" + "".join(f" & ${q:g}\\,J^*$" for q in levels_J)
+         + r" & steps & s/step & $J_\text{end}/J^*$ & error \\", r"\midrule"]  # fmt: skip
+for i, (mesh, label, folder, _) in enumerate(optimizer_runs):
+    if i > 0 and mesh != optimizer_runs[i - 1][0]:
+        lines.append(r"\midrule")
+    history = histories[folder]
+    result = pathlib.Path(f"results/c2v/clean/{folder}/beta1e1/slice.npz")
+    r = np.load(result) if result.exists() else None  # the 0.2 mm scipy run was stopped: no result file
+    steps = f"{len(history) - 1}" + ("" if r is not None and bool(r["converged"]) else r"$^\dagger$")
+    error = f"{float(r['whole_brain_error']):.3f}" if r is not None else "--"
+    lines.append(f"\\SI{{{mesh}}}{{mm}} & {label} & "
+                 + " & ".join(iterations_to(history, q * J_best[mesh]) for q in levels_J)
+                 + f" & {steps} & {step_times[folder]:.0f} & {history[-1] / J_best[mesh]:.3f}"
+                 + f" & {error} \\\\")  # fmt: skip
+lines += [r"\bottomrule", r"\end{tabular}"]
+(out / "c2v_optimizer_table.tex").write_text("\n".join(lines) + "\n")
 
 # Mid-height slice: c_obs(t1), c_obs(t2), |phi_true|, then |phi| per beta (log colour scale)
 first = c2v[c2v_betas[0]]

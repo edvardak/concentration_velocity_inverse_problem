@@ -1,11 +1,11 @@
-\begin{tabular}{lrrrrrr}
+\begin{tabular}{lrrrrrrrr}
 \toprule
- & \multicolumn{3}{c}{iterations} & \multicolumn{3}{c}{error} \\
-\cmidrule(lr){2-4} \cmidrule(lr){5-7}
-grid & scipy & moola $H^1$ & curl, $R$ & scipy & moola $H^1$ & curl, $R$ \\
+ & \multicolumn{4}{c}{iterations} & \multicolumn{4}{c}{error} \\
+\cmidrule(lr){2-5} \cmidrule(lr){6-9}
+grid & scipy & moola $H^1$ & curl, $R$ & BDM, $R$ & scipy & moola $H^1$ & curl, $R$ & BDM, $R$ \\
 \midrule
-$24\times24$ & 244 & 67 & 56 & 0.242 & 0.242 & 0.242 \\
-$48\times48$ & 450 & 96 & 58 & 0.195 & 0.193 & 0.193 \\
-$96\times96$ & 864 & 195 & 51 & 0.208 & 0.209 & 0.208 \\
+$24\times24$ & 244 & 67 & 56 & 57 & 0.242 & 0.242 & 0.242 & 0.242 \\
+$48\times48$ & 450 & 96 & 58 & 53 & 0.195 & 0.193 & 0.193 & 0.193 \\
+$96\times96$ & 864 & 195 & 51 & 53 & 0.208 & 0.209 & 0.208 & 0.208 \\
 \bottomrule
 \end{tabular}

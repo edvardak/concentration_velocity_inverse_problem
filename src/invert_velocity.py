@@ -24,6 +24,7 @@ Run:  pixi run python src/invert_velocity.py [--cells 48] [--beta 1e-2] [--taylo
 """
 
 import argparse
+import hashlib
 import pathlib
 import time
 
@@ -55,7 +56,7 @@ parser.add_argument("--maxiter", type=int, default=1000, help="L-BFGS iterations
 parser.add_argument("--optimizer", choices=["scipy", "moola"], default="scipy", help="scipy: as in the paper")
 parser.add_argument("--inner-product", choices=["L2", "H1", "regularization"], default="H1",
                     help="Riesz map for --optimizer moola; regularization: the inner product of the "
-                         "regularization term (CG and curl only)")  # fmt: skip
+                         "regularization term (for BDM: on the control m, not on phi = P m)")  # fmt: skip
 parser.add_argument("--riesz-weight", type=float, default=1e2,
                     help="weight w of the L2 term (phi, phi) / L^2 in --inner-product regularization")  # fmt: skip
 parser.add_argument("--cells", type=int, default=48, help="mesh cells per side")
@@ -65,8 +66,6 @@ parser.add_argument("--output", default="results/synthetic/run", help="prefix of
 parser.add_argument("--export", type=str, help="write data, results and metrics to this .npz (make_figures.py)")
 parser.add_argument("--no-lu-reuse", action="store_true", help="refactorize at every time step (for checking)")
 args = parser.parse_args()
-if args.inner_product == "regularization" and args.velocity_space == "BDM":
-    parser.error("--inner-product regularization needs --velocity-space CG or curl (BDM's control is not phi)")
 
 comm = MPI.COMM_WORLD
 log = PETSc.Sys.Print  # prints on rank 0 only
@@ -308,7 +307,8 @@ if args.taylor:
 #   moola: L2 or H1 on phi as a function, so the metric does not depend on the mesh. Costs extra
 #          mass/stiffness solves (moola refactorizes that matrix on every call).
 #          --inner-product regularization: the inner product of the regularization term, pulled
-#          back to the control m (phi = m or phi = curl m), plus lower-order terms that make it
+#          back to the control m (phi = m or phi = curl m; for BDM phi(u) = u, so the map acts on
+#          m, not on phi = P m: see invert_velocity_c2v.py), plus lower-order terms that make it
 #          positive definite (the seminorm is zero for constant phi, and curl is zero for constant psi):
 #              (u, v)_R = beta [ regularization_form(phi(u), phi(v)) + w (phi(u), phi(v)) / L^2
 #                                + (u, v) / L^4 (curl only) ].
@@ -385,6 +385,17 @@ else:
                 return y
 
         riesz_map = RieszMap()
+
+    # pyadjoint caches J and dJ by hash(control), and moola hashes a vector by its identity. Each
+    # line search starts from a copy of the current point, so without this J and dJ were computed
+    # again there: one extra forward and adjoint solve per iteration. Hash by value instead, on all
+    # ranks so that they all take the same branch. (On moola's class itself: its axpy needs both
+    # vectors to be of the same class, so a subclass does not work.)
+    def hash_by_value(vector):
+        digest = hashlib.blake2b(owned(vector.data).tobytes(), digest_size=16).digest()
+        return hash(tuple(comm.allgather(digest)))
+
+    DolfinxPrimalVector.__hash__ = hash_by_value
 
     solution = moola.BFGS(
         pyadjoint.MoolaOptimizationProblem(Jhat),
