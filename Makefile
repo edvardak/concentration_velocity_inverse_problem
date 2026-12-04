@@ -32,6 +32,16 @@ TEST = $(foreach n,24 48 96,results/main/test/n$(n)_beta1e-2.npz)
 C2V = results/main/c2v/$(VARIANT)/stride$(STRIDE)/beta$(BETA)/slice.npz
 PAPER = results/paper/n48_beta1e-4.npz
 
+# The note's beta and noise studies (`make figures` makes any that are missing; `make -j3 figures NP=2`
+# runs three at a time). 2D: beta x grid at the default noise (1 %), and on 48 x 48 noise 3 % and 10 %
+# x beta (1 % is the 48 x 48 column of the first). C2V at 0.4 mm: clean beta sweep, noisy variants.
+TEST_BETA = $(foreach n,24 48 96,$(foreach b,1e-3 1e-2 1e-1,results/main/test/n$(n)_beta$(b).npz)) \
+	results/main/test/n48_beta1e0.npz
+TEST_NOISE = $(foreach p,0.03 0.1,$(foreach b,1e-3 1e-2 1e-1 1e0,results/main/noise/noise$(p)_beta$(b).npz))
+C2V_BETA = $(foreach b,1e-3 1e-2 1e-1 1e0 3e0 1e1,results/main/c2v/clean/stride4/beta$(b)/slice.npz) \
+	$(foreach b,3e0 1e1 3e1,results/main/c2v/gaussian/stride4/beta$(b)/slice.npz) \
+	$(foreach b,1e1 1e2,results/main/c2v/outlier/stride4/beta$(b)/slice.npz)
+
 .PHONY: help install test c2v paper taylor check-forward note figures lint clean
 
 help:
@@ -50,6 +60,7 @@ help:
 	@echo "Note:"
 	@echo "make note           note/note.pdf (from the committed tables and figures)"
 	@echo "make figures        the note's tables and figures (note/figures/), making the runs first if missing"
+	@echo "                    (with the beta and noise studies: about 1 h; make -j3 figures NP=2)"
 	@echo "make lint           ruff check and format check (settings in ruff.toml)"
 	@echo "make clean          LaTeX auxiliary files"
 
@@ -67,6 +78,17 @@ c2v: $(C2V)
 $(C2V): | $(MESH) src/invert_velocity_c2v.py
 	mkdir -p $(@D) && pixi run mpirun -n $(NP) python src/invert_velocity_c2v.py --data $(MESH) --beta $(BETA) \
 		--output $(@D) > $(@D).log 2>&1
+
+# 2D on 48 x 48 with another noise level: results/main/noise/noise<level>_beta<beta>.npz
+results/main/noise/noise%.npz: | src/invert_velocity.py
+	@mkdir -p $(@D)
+	$(PYTHON) src/invert_velocity.py --cells 48 --noise $(word 1,$(subst _beta, ,$*)) \
+		--beta $(word 2,$(subst _beta, ,$*)) --output $(basename $@) --export $@ > $(basename $@).log 2>&1
+
+# Any C2V run by its path, results/main/c2v/<variant>/stride<s>/beta<b>/slice.npz: `make c2v` with those
+results/main/c2v/%/slice.npz:
+	$(MAKE) c2v VARIANT=$(word 1,$(subst /, ,$*)) STRIDE=$(patsubst stride%,%,$(word 2,$(subst /, ,$*))) \
+		BETA=$(patsubst beta%,%,$(word 3,$(subst /, ,$*))) NP=$(NP)
 
 check-forward: | $(MESH)
 	$(PYTHON) src/invert_velocity_c2v.py --data $(MESH) --check-forward
@@ -98,8 +120,8 @@ $(CSV_gaussian) $(CSV_outlier): | $(CSV_clean)
 note:
 	cd note && latexmk -pdf -interaction=nonstopmode -quiet note.tex && latexmk -c note.tex
 
-# From `make test` and `make c2v` with the default VARIANT, STRIDE and BETA
-figures: $(TEST) results/main/c2v/clean/stride4/beta1e1/slice.npz
+# From `make test`, `make c2v` with the default VARIANT, STRIDE and BETA, and the beta and noise studies
+figures: $(TEST) results/main/c2v/clean/stride4/beta1e1/slice.npz $(TEST_BETA) $(TEST_NOISE) $(C2V_BETA)
 	$(PYTHON) note/make_figures.py
 
 lint:

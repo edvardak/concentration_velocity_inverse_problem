@@ -55,7 +55,8 @@ def reduced_functional(J, m, problem):
 
 def minimize(Jhat, M, R_matrix, R_solver, maxiter):
     """L-BFGS (moola) from m = 0 in the inner product (u, v)_R = u^T R v on the control space M.
-    R_solver applies R^-1 (any PETSc KSP set up on R_matrix). Runs all maxiter iterations.
+    R_solver applies R^-1 (any PETSc KSP set up on R_matrix). Runs all maxiter iterations, or fewer
+    if J has converged to round-off.
     Returns the minimizer m_opt and the number of iterations."""
     comm = M.mesh.comm
 
@@ -81,13 +82,21 @@ def minimize(Jhat, M, R_matrix, R_solver, maxiter):
 
     DolfinxPrimalVector.__hash__ = hash_by_value
 
-    solution = moola.BFGS(
+    solver = moola.BFGS(
         pyadjoint.MoolaOptimizationProblem(Jhat),
         DolfinxPrimalVector(dolfinx_adjoint.Function(M), inner_product="regularization", riesz_map=RieszMap()),
         # tolerances 0: run maxiter iterations (moola's stopping tests differ from scipy's)
         options={"maxiter": maxiter, "jtol": 0, "rjtol": 0, "gtol": 0, "rgtol": 0, "mem_lim": 10,
                  "display": 2 if comm.rank == 0 else 0},
-    ).solve()  # fmt: skip
+    )  # fmt: skip
+    # Once J has converged to round-off, moola's line search finds no step that changes J and raises
+    # a Warning ("xtol test satisfied"). Then keep the last iterate: solver.data holds it.
+    try:
+        solver.solve()
+    except Warning as warning:
+        if comm.rank == 0:
+            print(f"moola stopped after {solver.data['iteration']} iterations: {warning} (J converged)", flush=True)
+    solution = solver.data
     m_opt = dolfinx_adjoint.Function(M, name="m_opt")
     m_opt.x.array[:] = solution["control"].data.x.array
     return m_opt, solution["iteration"]
