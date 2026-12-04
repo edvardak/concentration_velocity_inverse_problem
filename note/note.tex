@@ -9,6 +9,7 @@
 \date{3 December 2026}
 
 \input{figures/c2v_numbers.tex}
+\input{figures/darcy_numbers.tex}
 
 \begin{document}
 \maketitle
@@ -18,8 +19,10 @@ synthetic 2D test case) and \texttt{src/invert\_velocity\_c2v.py} (the 3D C2V\_b
 the velocity inversion of Vinje et al.\ (2023, \emph{Fluids Barriers CNS} 20:62) and changes three of its
 choices. Each change was tested against the paper's choice; those comparisons, and the runs behind them,
 are in \texttt{experiments\_ran.md} and in the earlier note at git tag \texttt{experiments-2026-12}.
+Section~\ref{sec:darcy} describes a new formulation, now being tested: the velocity from Darcy's law,
+as the C2V data were made, with the permeability and the fluid sources as the unknowns.
 
-\section{Problem}
+\section{Problem}\label{sec:problem}
 Given the tracer concentration at two times, $c_\text{obs}(t_1)$ and $c_\text{obs}(t_2)$, find the velocity
 $\varphi$ that minimizes
 \[
@@ -102,7 +105,7 @@ time steps & 1 & 16 & one step alone gives a time error of $0.40$ \\
         $\tau$. Reproduce with \texttt{literature/check\_original\_tau.py}.
 \end{itemize}
 
-\section{Results}
+\section{Results}\label{sec:results}
 \paragraph{Synthetic 2D test case} (\texttt{make test}). Square of side \SI{40}{mm}, $\tau = 18$\,h, a
 divergence-free cellular flow as true velocity (mean \SI{2.82}{\micro\metre\per\minute}). The data are
 computed on a finer grid ($192\times192$, 72 steps), interpolated, plus $1\,\%$ Gaussian noise;
@@ -149,6 +152,140 @@ cell spans 4 voxels). The mean speed is about $60\,\%$ of the true one; the dire
            (each on its own grey scale), the reference speed and the recovered speed (log scale).}
   \label{fig:c2v}
 \end{figure}
+
+\section{New: Darcy flow, with the permeability and the sources as unknowns (being tested)}\label{sec:darcy}
+The C2V\_brain data were made with Darcy flow (Toscano et al.\ 2026, \emph{Sci.\ Adv.}\ 12:eaeb0404, eqs.~1--3;
+the CSV holds the permeability $k$ and the pressure $p$ of each voxel; in its interior voxels the angle
+between $u$ and $-\nabla p$ is $0.8^\circ$ (median), with $\mu = \SI{0.69}{mPa.s}$). A Darcy velocity is in the space
+the method above searches, but Darcy's law says much more: $u/\kappa$ is a gradient. Toscano et al.\ report
+poor velocities when they leave Darcy's law out. So we now control the permeability and get the velocity
+from it. We treat the brain as closed: no flow through its surface. The flow is then driven by sources and
+sinks inside, an unknown source density $f$. (The C2V velocity enters and leaves through two patches of the
+surface; sources just inside the surface stand in for them.) Scripts: \texttt{src/invert\_permeability.py}
+(synthetic 2D) and \texttt{src/invert\_permeability\_c2v.py} (C2V).
+
+\paragraph{Problem.} With $\kappa = \kappa_0 e^{m}$, $f = F f^*$ and voxel data $d_1, d_2$ (one value per
+cell $K$), find $m, f^* \in \mathrm{DG}_0$ that minimize
+\[
+  J(m, f^*) = \tfrac12 \sum_K |K|\,\bigl(c(x_K, t_2) - d_{2,K}\bigr)^2
+            + \tfrac12\beta_m\|m\|^2_{L^2} + \tfrac12\beta_f\bigl(\|f^*\|^2_{L^2} \;[+\, |f^*|^2_{H^1}]\bigr),
+\]
+where $x_K$ is the centroid of $K$, $|f^*|^2_{H^1} = \sum_F h_F^{-1}\|[\![f^*]\!]\|^2_{L^2(F)}$ is the $H^1$
+seminorm of a $\mathrm{DG}_0$ field (its jumps between cells), and $c$ solves the transport equation of Section~\ref{sec:problem} with
+$\varphi = u$, for the Darcy velocity $u$:
+\[
+  \frac{\mu}{\kappa}\,u + \nabla p = 0, \qquad \nabla\cdot u = f \quad\text{in } \Omega,
+  \qquad u\cdot n = 0 \text{ on } \partial\Omega.
+\]
+
+\paragraph{Method.}
+\begin{enumerate}
+  \item \textbf{Darcy in mixed form}: find $(u, p) \in \mathrm{RT}_1\times\mathrm{DG}_0$ with $u\cdot n = 0$ and
+        \[
+          \bigl(\tfrac{\mu}{\kappa}\,u, w\bigr) - (p, \nabla\cdot w) = 0, \qquad
+          -(\nabla\cdot u, q) + (f, q) = 0 \qquad\text{for all } (w, q).
+        \]
+        $\nabla\cdot u = f$ holds in every cell. The two spaces are kept apart (a
+        \texttt{ufl.MixedFunctionSpace}), so $u\cdot n = 0$ is a boundary condition on the $\mathrm{RT}_1$
+        space itself.
+  \item \textbf{The pressure null space.} With $u\cdot n = 0$ everywhere, $p$ is only determined up to a
+        constant. That null space is given to PETSc, and MUMPS solves the singular system. Only the part of
+        $f$ with zero mean drives a flow; the solver removes the mean.
+  \item \textbf{A custom adjoint for Darcy.} dolfinx-adjoint 0.4.1 cannot differentiate a problem on separate
+        spaces with respect to a control, so the Darcy solve is a pyadjoint block with a hand-written
+        adjoint. The system is symmetric, so the adjoint solve reuses the forward LU factorization. The
+        gradient passes the Taylor test (rate $2.000$, 2D and 3D).
+  \item \textbf{The controls} are $m = \log(\kappa/\kappa_0)$, so that $\kappa$ stays positive over orders of
+        magnitude, and $f^* = f/F$. The start is $m = 0$, $f = 0$, so $u = 0$. $u$ does not change under
+        $\kappa \to a\kappa$, $p \to p/a$: the data fix only the shape of $\kappa$, and the $L^2$ term on $m$
+        fixes its size ($\kappa_0$).
+  \item \textbf{The misfit at the cell centroids.} The data are voxel values, so each cell is a voxel
+        ($\mathrm{DG}_0$ data, quadrilaterals or hexahedra). The misfit uses the one-point centroid rule: it
+        is the Euclidean norm of the voxel residuals (independent noise per voxel), times the voxel volume.
+        $c(t_1)$ and the boundary values of $c$ come from the voxel data by an $L^2$ projection with lumped
+        mass.
+  \item \textbf{Units and scaling with ufl-units.} All equations are written with their units (mm, h, Pa,
+        \si{m^2}). ufl-units checks that the terms of each equation have the same units and divides them by
+        the scale of a reference term. The mesh is in units of $L$, so $\beta$ does not depend on the units
+        (but it does depend on the size of the data, see below).
+  \item \textbf{Optimizer}: moola's L-BFGS in the inner product of the regularization. moola takes its first
+        step with unit length in this inner product and rescales after it, so its scale sets only the first
+        step. We choose it so that the first step changes $m$ or $f^*$ by at most 1 in any cell. (With the
+        scale $\beta$, the first step changed $m$ by hundreds, and the Darcy matrix was singular.)
+\end{enumerate}
+
+\paragraph{Synthetic test case.} The square and the transport of Section~\ref{sec:results} ($L = \SI{40}{mm}$,
+$\tau = 18$\,h, the same $D$), closed, with $\mu = \SI{0.7}{mPa.s}$ and $\kappa_0 = \SI{5e-16}{m^2}$. The true
+permeability is $\kappa_0$ with three sharp features (edges \SI{0.2}{mm} wide): a thin, curved channel
+($30\,\kappa_0$, \SI{1.6}{mm} wide, as a perivascular space), an island with $10\,\kappa_0$ and an island with
+$\kappa_0/30$ (both of radius \SI{4}{mm}). The true $f$ is a source at the left end of the channel and a sink at
+its right end (Gaussians, \SI{1.6}{mm} wide, \SI{1.5}{mm^2/h} each); the largest true speed is
+\SI{\dySpeedMax}{mm/h} (cell P\'eclet number 1.0). The tracer at $t_1$ is the boundary layer of
+Section~\ref{sec:results} and a blob that lies on the channel. The data are computed on a finer grid
+($192\times192$, 72 steps), sampled at the centroids of the $48\times48$ inversion cells, with $1\,\%$
+Gaussian noise per voxel at $t_2$.
+
+\paragraph{Results} ($48\times48$; commands in \texttt{experiments\_ran.md}, 15). Errors are relative $L^2$
+errors against the truth on the same grid; speeds in \si{\micro\metre\per\minute}; \emph{truth}: the misfit
+of the true $\kappa$ and $f$, the target of the discrepancy principle (it is above the noise level, because
+of the model error of the $48\times48$ grid and of $c(t_1)$ from the voxels).
+\begin{center}
+\small
+\input{figures/darcy_table.tex}
+\end{center}
+\begin{itemize}
+  \item \textbf{$L^2$ on $f$}: the discrepancy principle puts $\beta$ between $10^{-4}$ and $10^{-3}$. At
+        $\beta = 10^{-4}$ the source is found at the right place, the sink appears,
+        and the first half of the channel is found. At $10^{-5}$ the whole channel is found and the velocity is
+        best, but $f$ is noise at the cell scale. The islands are not found at any $\beta$: no tracer reaches
+        them, so the data say nothing there.
+  \item \textbf{$H^1$ on $f$} (the jumps of $f$ between cells), with the same $\beta$ as $m$: worse. $f$ is
+        smooth but much too weak (the narrow true source has a large $H^1$ seminorm), and $\kappa$ makes up
+        for it with thin false ``pipes'' of high and low permeability that carry the flow.
+  \item So one $\beta$ cannot balance $m$ and $f$.
+\end{itemize}
+
+\paragraph{Separate weights} $\beta_m$ and $\beta_f$, with $H^1$ on $f$ (the Riesz map of L-BFGS holds both
+weights, since moola rescales it by one number only). Misfit and errors of $\log\kappa$, $f$ and $u$:
+\begin{center}
+\scriptsize
+\input{figures/darcy_grid_table.tex}
+\end{center}
+The best pair is $\beta_m = 10^{-5}$, $\beta_f = 10^{-7}$ (Figure~\ref{fig:darcy}): the source and the sink
+are found at the right places and with about the right shape, the whole channel is found without false
+pipes, and the velocity error is $0.53$, the lowest of all runs. The weight on $f$ must be about 100 times
+smaller than that on $m$; a larger $\beta_f$ weakens $f$, and $\kappa$ makes up for it with false pipes. Its
+misfit ($0.0299$) is below that of the truth ($0.0356$), so the discrepancy principle would ask for slightly
+larger weights, at the same ratio. The pair is at the corner of the grid, and most runs stopped at 200
+iterations. The mean speed is \SI{\dyBestSpeed}{\micro\metre\per\minute} (true:
+\SI{\dyTrueSpeed}{\micro\metre\per\minute}): the spread-out source drives a little flow everywhere. The
+islands are still not found (no tracer reaches them).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/darcy_test.pdf}
+  \caption{Closed synthetic case, $48\times48$, $H^1$ on $f$, $\beta_m = 10^{-5}$, $\beta_f = 10^{-7}$: the true and recovered
+           permeability and source density, the true and recovered speed, the data at $t_2$, and $c(t_2)$ of
+           the recovered fields.}
+  \label{fig:darcy}
+\end{figure}
+
+\paragraph{C2V\_brain, first run} (experiments\_ran.md, 16). Each cell is a block of $4^3$ voxels
+(\SI{0.4}{mm}, 7884 hexahedra, \texttt{src/make\_c2v\_voxel\_mesh.py}), with the block means as data; unlike the
+mesh of Section~\ref{sec:results}, this uses all voxels. $\kappa_0 = \SI{1e-16}{m^2}$ (Toscano et al.'s
+low-permeability value), $t_1 = 5$, $t_2 = 30$\,min. The target misfit is that of the true velocity
+(projected onto divergence-free $\mathrm{RT}_1$ fields): \dyBrainMisfitTrue{} (with $u = 0$:
+\dyBrainMisfitZero). With $\beta = 10^{-3}$ and \dyBrainIts{} iterations (\dyBrainTime\,min) the misfit is
+\dyBrainMisfit, far below the target: the fit is too close. The strongest source is found near the true inlet,
+but $\kappa$ is noise at the cell scale (correlation of $\log\kappa$ with the truth \dyBrainCorrelation), and
+the velocity is poor (error \dyBrainVelocityError, mean cosine \dyBrainCosine). The same $\beta$ underfits in
+2D and overfits here because the misfit is not scaled by the data: the C2V concentrations are about 100 times
+larger. Next: a misfit divided by $\|d_2\|^2$, so that the weights mean the same on both, and the weights
+found in 2D.
+
+\paragraph{Open points.} (i) The weights: a finer search around $\beta_f/\beta_m = 10^{-2}$, aimed at the
+misfit of the truth. (ii) A misfit scaled by the data. (iii) The C2V velocity crosses the surface at two
+patches; a closed brain with sources is an approximation of that.
 
 \section{Open problems}
 \begin{enumerate}

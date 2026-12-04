@@ -260,6 +260,172 @@ Words used below:
 - **With redirected output, moola's lines are block-buffered** and appear late. In the tagged 3D
   script every rank prints them; the main scripts print on rank 0 only.
 
+## 14. Darcy flow: the permeability as the unknown (synthetic 2D, 2026-12-03; known boundary pressure, superseded by 15)
+
+- **Question:** the C2V data were made with Darcy flow (Toscano et al. 2026, MR-AIV; the CSV holds k
+  and p). Can we control the permeability and get the velocity from Darcy's law instead?
+  - Check of the C2V ground truth: cos(u, -grad p) is 0.9999 (median, interior voxels), with
+    mu = 0.69 mPa s.
+- **Script:** `src/invert_permeability.py` as it was then, kept as
+  `results/permeability/invert_permeability_known_pressure.py` (not in git; the script now has the
+  closed model of section 15). Run that copy instead of `src/invert_permeability.py` to repeat this.
+  - Darcy in mixed form, RT_1 x DG_0, with p = p_D on the boundary.
+  - The control is m = log(kappa / kappa_0) in DG_0, with an L2 term on m.
+  - The misfit is the one-point centroid rule on DG_0 voxel data (quadrilateral cells = voxels).
+  - The equations are made dimensionless with ufl-units.
+- **Command** (48 x 48, beta 1e-3, dP = 2000 Pa, about 1.5 min):
+
+      pixi run python src/invert_permeability.py --output results/permeability/n48 \
+          --export results/permeability/n48.npz > results/permeability/n48.log 2>&1
+
+- **Results:**
+  - 109 iterations; moola stops when J no longer changes.
+  - Misfit 0.042 (at kappa_true: 0.047; noise: 0.025).
+  - Error of log kappa: 0.87. Velocity error: 0.60. Mean speed 2.89 um/min (true 2.90).
+  - The channel is found where the tracer passes. The two islands (no tracer near them) stay at kappa_0.
+  - Smoke test on 24 x 24: Taylor rate 2.000.
+- **Lessons:**
+  - moola normalizes its first step to unit length in the Riesz map's norm. With the map beta M the
+    step changed m by hundreds, and the Darcy matrix became singular (MUMPS INFOG(1) = -10). The map
+    is now s M, with s chosen so that the first step changes m by at most 1 per cell.
+  - With dP = 500 Pa the signal was too weak on 24 x 24 (misfit 7 % at kappa_0, 6.3 % at kappa_true).
+- **Conclusion:**
+  - The formulation works where there is tracer.
+  - beta is too small: the misfit target is the misfit at kappa_true, not the noise level, because the
+    model error is larger.
+  - The cell Peclet number reaches 2.6 in the channel.
+  - In the note (section 5), figure from `note/make_figures.py`.
+
+## 15. Closed domain with unknown sources (synthetic 2D, 2026-12-03)
+
+- **Question:** as 14, but with the model we use for the brain. The domain is closed (u . n = 0 on
+  the whole boundary), so the flow comes from an unknown source density f inside. The controls are
+  z = (log(kappa / kappa_0), f / F), both in DG_0.
+- **Truth:** kappa as in 14. A Gaussian source at the left end of the channel and a sink at its
+  right end (width 1.6 mm, 1.5 mm^2/h each). Largest true speed 0.94 mm/h; cell Peclet 1.0.
+- **Implementation:**
+  - Darcy on a `ufl.MixedFunctionSpace`, so u . n = 0 is a bc on the RT_1 space.
+  - The constant-pressure null space is given to PETSc. MUMPS has ICNTL(24) = 1 (null pivots).
+  - dolfinx-adjoint 0.4.1 cannot differentiate a blocked problem with respect to a control (its
+    ufl.adjoint call swaps only one of the three arguments). So the Darcy solve is a custom pyadjoint
+    Block, with the adjoint written by hand. It reuses the forward LU, since A is symmetric.
+- **Command** (48 x 48, beta 1e-3, about 30 s):
+
+      pixi run python src/invert_permeability.py --f-norm L2 --output results/permeability/closed_n48 \
+          --export results/permeability/closed_n48.npz > results/permeability/closed_n48.log 2>&1
+
+  (`--f-norm L2`: these runs had only the L2 term on f. The script's default is now H1, see below.
+  The Riesz map now uses LU instead of Jacobi on the same diagonal matrix, so the iterates can
+  differ at round-off level.)
+
+- **Results:**
+  - 51 iterations; moola stops when J no longer changes.
+  - Misfit 0.0445 (at z_true: 0.0356; noise: 0.0286).
+  - Errors: log kappa 0.97, f 0.77, u 0.90. Mean speed 0.73 um/min (true 0.59).
+  - The source is found at the right place, but weaker and smeared. The sink is weak and spread
+    along the channel. The channel shows only faintly in kappa.
+  - Taylor test on 24 x 24: rate 2.000.
+- **beta sweep** (same command with `--f-norm L2 --beta $b`, output `results/permeability/closed_n48_beta$b`; about
+  1 min each):
+
+  | beta | iterations | misfit | error log kappa | error f | error u | mean speed (um/min) |
+  |---|---|---|---|---|---|---|
+  | 1e-3 | 51 | 0.0445 | 0.97 | 0.77 | 0.90 | 0.73 |
+  | 1e-4 | 185 | 0.0309 | 0.93 | 0.74 | 0.80 | 0.85 |
+  | 1e-5 | 200 (cap) | 0.0274 | 0.88 | 1.26 | 0.63 | 0.96 |
+
+  The true mean speed is 0.59 um/min. The target misfit (at z_true) is 0.0356.
+- **What the figures show:**
+  - beta 1e-4: the source is in place and the sink appears. The channel's first half is found.
+  - beta 1e-5: the whole channel is found, and the velocity is the best of the three. But f is
+    noise at the cell scale, mostly near the boundary.
+  - The islands are not found at any beta (no tracer reaches them).
+- **Conclusion:**
+  - The discrepancy principle puts beta between 1e-4 and 1e-3 (near 3e-4).
+  - kappa and f want different regularization: kappa improves with smaller beta, while f becomes
+    noise. Next: a separate weight for f, or a smoothness (H1) term on f instead of L2.
+- **H1 term on f** (`--f-norm H1`, now the default):
+  - The term is sum_F 1/h_F int_F [f*]^2 ds (f is DG_0), added to the L2 term, with the same beta as m.
+  - The Riesz map is this form (one MUMPS LU per run). Taylor rate 2.000.
+  - Command: as above, with `--beta $b`, output `results/permeability/closed_h1_n48_beta$b`. About
+    1 min each; all ran 200 iterations.
+
+  | beta | misfit | error log kappa | error f | error u | mean speed (um/min) |
+  |---|---|---|---|---|---|
+  | 1e-4 | 0.0578 | 1.21 | 0.93 | 0.99 | 0.82 |
+  | 1e-5 | 0.0375 | 1.58 | 0.88 | 1.42 | 1.14 |
+  | 1e-6 | 0.0309 | 1.79 | 0.80 | 1.27 | 1.26 |
+
+  - f is smooth, but much too weak at every beta: the H1 seminorm of the narrow true source is
+    large (J(z_true) = 3.9e-2 at beta 1e-3, almost all from it).
+  - So kappa does the work. It builds thin high- and low-kappa "pipes" (along the walls, around
+    the inlet and outlet) that carry the flow from the weak, spread-out source. m has only L2, so
+    such pipes are cheap. The true channel is found, but so are many false pipes.
+  - **Conclusion:** worse than L2 on f. One beta cannot balance m and f: the f term must not be
+    much stronger than the m term, or kappa makes up for it with pipes. Next: separate weights
+    beta_m and beta_f (and maybe a smoothness or TV term on m against the pipes).
+- **Separate weights** (`--beta-m`, `--beta-f`; both default to `--beta`), with H1 on f:
+  - The Riesz map holds both weights: moola rescales it by one number only, so their ratio matters.
+    Taylor rate 2.000.
+  - Command (9 runs one after another, about 50-80 s each):
+
+        for bm in 1e-5 1e-4 1e-3; do for bf in 1e-7 1e-6 1e-5; do n=results/permeability/grid_m${bm}_f${bf}
+          pixi run python src/invert_permeability.py --beta-m $bm --beta-f $bf --output $n --export $n.npz > $n.log 2>&1
+        done; done
+
+  - Each cell is misfit / error log kappa / error f / error u (target misfit 0.0356):
+
+    | beta_m \ beta_f | 1e-7 | 1e-6 | 1e-5 |
+    |---|---|---|---|
+    | 1e-5 | 0.0299 / 0.88 / 0.65 / 0.53 | 0.0323 / 1.09 / 0.74 / 0.66 | 0.0375 / 1.58 / 0.88 / 1.43 |
+    | 1e-4 | 0.0313 / 0.94 / 0.86 / 0.87 | 0.0346 / 0.91 / 0.73 / 0.70 | 0.0431 / 0.97 / 0.81 / 0.69 |
+    | 1e-3 | 0.0321 / 0.99 / 1.04 / 0.97 | 0.0392 / 0.98 / 0.87 / 0.95 | 0.0532 / 0.96 / 0.84 / 0.90 |
+
+  - All runs used 200 iterations, except (1e-3, 1e-5): 109.
+  - **Best: beta_m 1e-5, beta_f 1e-7.**
+    - The source and the sink are found at the right places, with about the right shape.
+    - The whole channel is found without false pipes. Velocity error 0.53, the lowest of all runs.
+    - Mean speed 0.95 um/min (true 0.59): the spread-out source drives a little flow everywhere.
+    - The islands are still not found.
+  - **Conclusion:**
+    - beta_f must be about 100 times smaller than beta_m. A larger beta_f weakens f, and kappa makes
+      up for it with false pipes.
+    - The best misfit (0.0299) is below the target (0.0356), and the pair is at the corner of the
+      grid. Next: a finer search at beta_f / beta_m = 1e-2, aimed at the target.
+    - In the note (section 5): the table and Figure 3.
+
+## 16. C2V brain, closed with unknown sources, 0.4 mm (2026-12-03)
+
+- **Question:** the model of 15 on the brain. Controls (log(kappa / kappa_0), f / F) in DG_0, with
+  kappa_0 = 1e-16 m^2 (MR-AIV's literature value), U = 1 um/s, L = 10 mm, and t1 = 5, t2 = 30 min in
+  16 steps.
+- **Data:** `src/make_c2v_voxel_mesh.py --stride 4`: one hexahedron per 4^3 voxel block (kept if at
+  least half is in the brain; 7884 cells), with block means as DG_0 data.
+- **Script:** `src/invert_permeability_c2v.py`, with the same Darcy block and null space as 15.
+- **Reference misfits:** u = 0 gives 0.788. The true velocity (block means, projected onto
+  divergence-free RT_1) gives 0.131, the target for beta.
+  - A plain RT interpolation of the block means gave 0.62: that field is far from divergence-free.
+- **Commands** (the run takes about 20 min):
+
+      pixi run python src/make_c2v_voxel_mesh.py --stride 4
+      caffeinate -i pixi run python src/invert_permeability_c2v.py --output results/permeability/c2v/beta1e-3 \
+          --export results/permeability/c2v/beta1e-3.npz > results/permeability/c2v/beta1e-3.log 2>&1
+
+- **Results** (beta 1e-3):
+  - 200 iterations, 1189 s.
+  - Misfit 0.062, half the target (0.131).
+  - Velocity error 1.16, mean cosine 0.29. Mean speed 1.58 um/s (true 3.34).
+  - Correlation of log kappa with the truth: 0.20. The found kappa is noise at the cell scale, from
+    1e-20 to 1e-8 m^2.
+  - Largest source at (3.7, 8.2, 7.5) mm, close to the true inlet (2.4, 7.7, 6.9) mm. Largest sink at
+    (8.5, 9.4, 6.3) mm, not at the true outlet (12.8, 7.6, 3.6) mm.
+  - Smoke test: Taylor rate 2.000.
+- **Conclusion:** strong overfit, unlike 2D at the same beta.
+  - The misfit is not scaled by the data: C2V concentrations are about 10-90, against about 0.5 in
+    2D, so the same beta is about 400 times weaker relative to the misfit.
+  - Next: a beta sweep (about 1e-1 to 1e1), or scale the misfit by |d2|^2 so that beta means the
+    same on both data sets. Also the separate weight or H1 term on f from 15.
+
 ---
 
 ## Appendix A: commands to repeat the runs
